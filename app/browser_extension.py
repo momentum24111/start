@@ -18,17 +18,27 @@ logger = logging.getLogger("start.browser_extension")
 API_VERSION = 1
 BOOKMARK_SOURCE = "browser-import"
 STATUS_IMPORTED = "imported"
+STATUS_LINKED_EXISTING = "linked_existing"
 STATUS_DELETED_IN_START = "deleted_in_start"
 STATUS_MISSING_IN_BROWSER = "missing_in_browser"
+
+# History statuses that mean this browser bookmark ID was already processed.
+PROCESSED_HISTORY_STATUSES = frozenset(
+    {
+        STATUS_IMPORTED,
+        STATUS_LINKED_EXISTING,
+        STATUS_DELETED_IN_START,
+        STATUS_MISSING_IN_BROWSER,
+    }
+)
 
 MAX_BATCH_SIZE = 5000
 TOKEN_PREFIX = "stbe_"
 TOKEN_BYTES = 32
 METADATA_WORKERS = 3
 
-# XBEL/GitHub Sync (browser_sync.json) uses different browser IDs and German status
-# strings. Those IDs are not reliably mappable to installationId + browserBookmarkId,
-# so extension import history stays in a separate file.
+# XBEL/GitHub browser sync was removed. Leftover local `browser_sync.json` files
+# are unused and may be deleted manually after migration.
 
 _config_lock = threading.RLock()
 _state_lock = threading.RLock()
@@ -39,7 +49,8 @@ _create_backup: Callable[[Path], Path] | None = None
 _migrate_config: Callable[[object], dict] | None = None
 _collect_bookmark_metadata: Callable[[str], Any] | None = None
 _apply_metadata_to_bookmark: Callable[[dict, dict], bool] | None = None
-_normalize_page_url: Callable[[str], str] | None = None
+_normalize_bookmark_url: Callable[[str], str] | None = None
+_find_bookmark_by_url: Callable[[dict, str], dict | None] | None = None
 
 _metadata_executor: ThreadPoolExecutor | None = None
 
@@ -49,15 +60,16 @@ def configure(
     data_dir: Path,
     load_json: Callable[..., dict],
     save_json: Callable[..., None],
-    create_backup: Callable[[Path], Path],
+    create_backup: Callable[[Path], Path | None],
     migrate_config: Callable[[object], dict],
     collect_bookmark_metadata: Callable[[str], Any],
     apply_metadata_to_bookmark: Callable[[dict, dict], bool],
-    normalize_page_url: Callable[[str], str],
+    normalize_bookmark_url: Callable[[str], str],
+    find_bookmark_by_url: Callable[[dict, str], dict | None],
 ) -> None:
     global _paths, _load_json, _save_json, _create_backup, _migrate_config
-    global _collect_bookmark_metadata, _apply_metadata_to_bookmark, _normalize_page_url
-    global _metadata_executor
+    global _collect_bookmark_metadata, _apply_metadata_to_bookmark
+    global _normalize_bookmark_url, _find_bookmark_by_url, _metadata_executor
     _paths = {
         "data_dir": data_dir,
         "state_file": data_dir / "browser_extension_imports.json",
@@ -71,17 +83,13 @@ def configure(
     _migrate_config = migrate_config
     _collect_bookmark_metadata = collect_bookmark_metadata
     _apply_metadata_to_bookmark = apply_metadata_to_bookmark
-    _normalize_page_url = normalize_page_url
+    _normalize_bookmark_url = normalize_bookmark_url
+    _find_bookmark_by_url = find_bookmark_by_url
     if _metadata_executor is None:
         _metadata_executor = ThreadPoolExecutor(
             max_workers=METADATA_WORKERS,
             thread_name_prefix="be-meta",
         )
-
-
-def set_config_lock(lock: threading.RLock) -> None:
-    global _config_lock
-    _config_lock = lock
 
 
 @contextmanager
@@ -254,8 +262,10 @@ def _find_bookmark_by_extension_ids(
     return None
 
 
-def _find_bookmark_by_url(config: dict, url: str) -> dict | None:
-    target = _normalize_page_url(url) if _normalize_page_url else url.strip()
+def _lookup_bookmark_by_url(config: dict, url: str) -> dict | None:
+    if _find_bookmark_by_url is not None:
+        return _find_bookmark_by_url(config, url)
+    target = _normalize_url(url)
     bookmarks = config.get("bookmarks", [])
     if not isinstance(bookmarks, list):
         return None
@@ -263,12 +273,15 @@ def _find_bookmark_by_url(config: dict, url: str) -> dict | None:
         if not isinstance(bookmark, dict):
             continue
         existing = str(bookmark.get("url") or "").strip()
-        if not existing:
-            continue
-        normalized = _normalize_page_url(existing) if _normalize_page_url else existing
-        if normalized == target:
+        if existing and _normalize_url(existing) == target:
             return bookmark
     return None
+
+
+def _normalize_url(url: str) -> str:
+    if _normalize_bookmark_url is not None:
+        return _normalize_bookmark_url(url)
+    return str(url or "").strip()
 
 
 def _append_bookmark(config: dict, bookmark: dict) -> None:
@@ -287,7 +300,7 @@ def _new_extension_bookmark(
     browser_bookmark_id: str | None = None,
     browser: str | None = None,
 ) -> dict:
-    page_url = _normalize_page_url(url) if _normalize_page_url else url.strip()
+    page_url = _normalize_url(url)
     bookmark: dict[str, Any] = {
         "id": _generate_bookmark_id(),
         "title": str(title or "").strip(),
@@ -350,7 +363,7 @@ def _get_import_record(state: dict, installation_id: str, browser_bookmark_id: s
 
 def _is_valid_http_url(url: str) -> bool:
     try:
-        normalized = _normalize_page_url(url) if _normalize_page_url else url.strip()
+        normalized = _normalize_url(url)
         parsed = urlparse(normalized)
     except Exception:
         return False
@@ -359,6 +372,13 @@ def _is_valid_http_url(url: str) -> bool:
     if not parsed.netloc:
         return False
     return True
+
+
+def _history_already_processed(record: dict | None) -> bool:
+    if not isinstance(record, dict):
+        return False
+    status = str(record.get("status") or "")
+    return status in PROCESSED_HISTORY_STATUSES
 
 
 def schedule_metadata_enrichment(bookmark_id: str) -> None:
@@ -434,60 +454,12 @@ def import_browser_bookmark(
             config = _load_migrated_config(context="browser_extension:import")
             record = _get_import_record(state, installation_id, browser_bookmark_id)
 
-            if record is not None:
+            # 1) Browser import identity already known → never create/overwrite.
+            if _history_already_processed(record):
                 status = str(record.get("status") or "")
-                bookmark_id = record.get("bookmarkId") if isinstance(record.get("bookmarkId"), str) else None
-                if status == STATUS_DELETED_IN_START:
-                    logger.info("Browser extension import skipped (deleted_in_start)")
-                    return {
-                        "status": "already_imported",
-                        "bookmarkId": bookmark_id,
-                        "historyStatus": status,
-                    }
-
-                existing = _find_bookmark_by_id(config, bookmark_id) if bookmark_id else None
-                if existing is None:
-                    existing = _find_bookmark_by_extension_ids(
-                        config, installation_id, browser_bookmark_id
-                    )
-                if existing is not None:
-                    logger.info("Browser extension import already known (status=%s)", status)
-                    return {
-                        "status": "already_imported",
-                        "bookmarkId": str(existing.get("id") or "") or bookmark_id,
-                        "historyStatus": status,
-                    }
-
-                # History committed but config write may have failed earlier — recover once.
-                if status in {STATUS_IMPORTED, STATUS_MISSING_IN_BROWSER}:
-                    bookmark = _new_extension_bookmark(
-                        title=title,
-                        url=url,
-                        installation_id=installation_id,
-                        browser_bookmark_id=browser_bookmark_id,
-                        browser=browser,
-                    )
-                    if bookmark_id:
-                        bookmark["id"] = bookmark_id
-                    _append_bookmark(config, bookmark)
-                    _set_import_record(
-                        state,
-                        installation_id=installation_id,
-                        browser_bookmark_id=browser_bookmark_id,
-                        browser=browser,
-                        bookmark_id=bookmark["id"],
-                        status=STATUS_IMPORTED,
-                        imported_at=str(record.get("importedAt") or "") or None,
-                    )
-                    save_state(state)
-                    _save_config(config)
-                    if enrich_metadata:
-                        schedule_metadata_enrichment(bookmark["id"])
-                    return {
-                        "status": "imported",
-                        "bookmarkId": bookmark["id"],
-                    }
-
+                bookmark_id = (
+                    record.get("bookmarkId") if isinstance(record.get("bookmarkId"), str) else None
+                )
                 logger.info("Browser extension import already known (status=%s)", status)
                 return {
                     "status": "already_imported",
@@ -495,24 +467,30 @@ def import_browser_bookmark(
                     "historyStatus": status,
                 }
 
-            existing = _find_bookmark_by_extension_ids(config, installation_id, browser_bookmark_id)
-            if existing is not None:
-                bookmark_id = str(existing.get("id") or "")
+            # 2) URL already exists as a normal start bookmark → link history only.
+            existing_by_url = _lookup_bookmark_by_url(config, url)
+            if existing_by_url is not None:
+                bookmark_id = str(existing_by_url.get("id") or "") or None
                 _set_import_record(
                     state,
                     installation_id=installation_id,
                     browser_bookmark_id=browser_bookmark_id,
                     browser=browser,
-                    bookmark_id=bookmark_id or None,
-                    status=STATUS_IMPORTED,
+                    bookmark_id=bookmark_id,
+                    status=STATUS_LINKED_EXISTING,
                 )
                 save_state(state)
+                logger.info(
+                    "Browser extension import linked to existing bookmark (bookmarkId=%s)",
+                    bookmark_id,
+                )
                 return {
                     "status": "already_imported",
-                    "bookmarkId": bookmark_id or None,
-                    "historyStatus": STATUS_IMPORTED,
+                    "bookmarkId": bookmark_id,
+                    "historyStatus": STATUS_LINKED_EXISTING,
                 }
 
+            # 3) Create a new start bookmark.
             bookmark = _new_extension_bookmark(
                 title=title,
                 url=url,
@@ -650,7 +628,7 @@ def _mark_missing_in_browser(installation_id: str, present_browser_ids: set[str]
                 continue
             if status == STATUS_MISSING_IN_BROWSER:
                 continue
-            if status != STATUS_IMPORTED:
+            if status not in {STATUS_IMPORTED, STATUS_LINKED_EXISTING}:
                 continue
             record["status"] = STATUS_MISSING_IN_BROWSER
             record["updatedAt"] = _timestamp_now()
@@ -673,7 +651,7 @@ def import_direct_bookmark(*, installation_id: str, title: str, url: str) -> dic
 
     with config_lock():
         config = _load_migrated_config(context="browser_extension:direct")
-        existing = _find_bookmark_by_url(config, url)
+        existing = _lookup_bookmark_by_url(config, url)
         if existing is not None:
             return {
                 "status": "already_exists",
@@ -696,74 +674,39 @@ def import_direct_bookmark(*, installation_id: str, title: str, url: str) -> dic
 
 
 def handle_config_deletions(old_config: dict, new_config: dict) -> bool:
-    """Mark extension imports as deleted_in_start when their start bookmark disappears."""
+    """Mark all history rows pointing at deleted start bookmarks as deleted_in_start."""
     old_bookmarks = old_config.get("bookmarks") if isinstance(old_config.get("bookmarks"), list) else []
     new_bookmarks = new_config.get("bookmarks") if isinstance(new_config.get("bookmarks"), list) else []
+    old_ids = {
+        str(bookmark.get("id") or "").strip()
+        for bookmark in old_bookmarks
+        if isinstance(bookmark, dict) and str(bookmark.get("id") or "").strip()
+    }
     new_ids = {
         str(bookmark.get("id") or "").strip()
         for bookmark in new_bookmarks
         if isinstance(bookmark, dict) and str(bookmark.get("id") or "").strip()
     }
-
-    removed: list[tuple[str, str, str | None]] = []
-    for bookmark in old_bookmarks:
-        if not isinstance(bookmark, dict):
-            continue
-        bookmark_id = str(bookmark.get("id") or "").strip()
-        if not bookmark_id or bookmark_id in new_ids:
-            continue
-        installation_id = str(bookmark.get("browserExtensionInstallationId") or "").strip()
-        browser_bookmark_id = str(bookmark.get("browserExtensionBookmarkId") or "").strip()
-        if installation_id and browser_bookmark_id:
-            removed.append((installation_id, browser_bookmark_id, bookmark_id))
-
-    if not removed:
-        # Also match by history bookmarkId for records without fields on bookmark.
-        with _state_lock:
-            state = load_state()
-            imports = state.get("imports")
-            if not isinstance(imports, dict):
-                return False
-            changed = False
-            for record in imports.values():
-                if not isinstance(record, dict):
-                    continue
-                if str(record.get("status") or "") == STATUS_DELETED_IN_START:
-                    continue
-                bookmark_id = str(record.get("bookmarkId") or "").strip()
-                if bookmark_id and bookmark_id not in new_ids:
-                    # Only if it existed in old config
-                    if any(
-                        isinstance(b, dict) and str(b.get("id") or "").strip() == bookmark_id
-                        for b in old_bookmarks
-                    ):
-                        record["status"] = STATUS_DELETED_IN_START
-                        record["updatedAt"] = _timestamp_now()
-                        changed = True
-            if changed:
-                save_state(state)
-            return changed
+    removed_ids = old_ids - new_ids
+    if not removed_ids:
+        return False
 
     with _state_lock:
         state = load_state()
+        imports = state.get("imports")
+        if not isinstance(imports, dict):
+            return False
         changed = False
-        for installation_id, browser_bookmark_id, bookmark_id in removed:
-            record = _get_import_record(state, installation_id, browser_bookmark_id)
-            browser = "unknown"
-            if isinstance(record, dict):
-                if str(record.get("status") or "") == STATUS_DELETED_IN_START:
-                    continue
-                browser = str(record.get("browser") or "").strip() or "unknown"
-            _set_import_record(
-                state,
-                installation_id=installation_id,
-                browser_bookmark_id=browser_bookmark_id,
-                browser=browser,
-                bookmark_id=bookmark_id,
-                status=STATUS_DELETED_IN_START,
-                imported_at=str(record.get("importedAt")) if isinstance(record, dict) else None,
-            )
-            changed = True
+        for record in imports.values():
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("status") or "") == STATUS_DELETED_IN_START:
+                continue
+            bookmark_id = str(record.get("bookmarkId") or "").strip()
+            if bookmark_id and bookmark_id in removed_ids:
+                record["status"] = STATUS_DELETED_IN_START
+                record["updatedAt"] = _timestamp_now()
+                changed = True
         if changed:
             save_state(state)
         return changed

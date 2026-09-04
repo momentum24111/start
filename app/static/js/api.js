@@ -20,8 +20,6 @@ export const api = {
   fetchBookmarkMetadata: (url, { signal } = {}) =>
     request("/api/bookmark-metadata", { method: "POST", headers, body: JSON.stringify({ url }), signal }),
   restartApp: () => request("/api/restart", { method: "POST", headers, body: "{}" }),
-  getBrowserSyncStatus: () => request("/api/browser-sync/status"),
-  runBrowserSync: () => request("/api/browser-sync/run", { method: "POST", headers, body: "{}" }),
   getBrowserExtensionTokenStatus: () => request("/api/settings/browser-extension/status"),
   generateBrowserExtensionToken: () =>
     request("/api/settings/browser-extension/generate-token", { method: "POST", headers, body: "{}" }),

@@ -8,12 +8,6 @@
     "toggleEditMode": "",
     "openSettings": ""
   },
-  "browserSync": {
-    "enabled": false,
-    "githubFileUrl": "",
-    "githubPat": "",
-    "syncIntervalHours": 6
-  },
   "browserExtension": {
     "apiTokenHash": "",
     "apiTokenPrefix": "",

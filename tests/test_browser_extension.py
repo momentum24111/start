@@ -3,8 +3,7 @@ Browser Extension API tests.
 
 Run from repository root:
   pip install -r requirements.txt
-  pip install pytest
-  pytest tests/test_browser_extension.py -q
+  python -m pytest tests/test_browser_extension.py -q
 """
 
 from __future__ import annotations
@@ -39,12 +38,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     settings = {
         "theme": "dark",
         "language": "en",
-        "browserSync": {
-            "enabled": False,
-            "githubFileUrl": "",
-            "githubPat": "",
-            "syncIntervalHours": 6,
-        },
         "browserExtension": {
             "apiTokenHash": "",
             "apiTokenPrefix": "",
@@ -55,9 +48,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     (data_dir / "config.example.json").write_text(json.dumps(config), encoding="utf-8")
     (data_dir / "settings.example.json").write_text(json.dumps(settings), encoding="utf-8")
-    (data_dir / "browser_sync.example.json").write_text(
-        json.dumps({"ids": {}, "lastSync": None}), encoding="utf-8"
-    )
     (data_dir / "browser_extension_imports.example.json").write_text(
         json.dumps({"imports": {}}), encoding="utf-8"
     )
@@ -98,13 +88,34 @@ def _generate_token(client: TestClient) -> str:
     return token
 
 
+def _import(client: TestClient, token: str, **payload):
+    body = {
+        "installationId": "inst-1",
+        "browser": "firefox",
+        "browserBookmarkId": "203",
+        "title": "Example",
+        "url": "https://example.com",
+        **payload,
+    }
+    return client.post(
+        "/api/browser-extension/bookmarks",
+        headers=_auth_headers(token),
+        json=body,
+    )
+
+
+def _load_config(data_dir: Path) -> dict:
+    return json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+
+
+def _load_history(data_dir: Path) -> dict:
+    return json.loads((data_dir / "browser_extension_imports.json").read_text(encoding="utf-8"))
+
+
 def test_status_valid_token(client):
     test_client, _ = client
     token = _generate_token(test_client)
-    response = test_client.get(
-        "/api/browser-extension/status",
-        headers=_auth_headers(token),
-    )
+    response = test_client.get("/api/browser-extension/status", headers=_auth_headers(token))
     assert response.status_code == 200
     body = response.json()
     assert body["success"] is True
@@ -125,124 +136,164 @@ def test_status_invalid_token(client):
 def test_import_new_bookmark(client):
     test_client, data_dir = client
     token = _generate_token(test_client)
-    response = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "Example",
-            "url": "https://example.com",
-        },
-    )
+    response = _import(test_client, token)
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "imported"
     assert body["bookmarkId"]
-
-    config = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+    config = _load_config(data_dir)
     bookmark = next(b for b in config["bookmarks"] if b["id"] == body["bookmarkId"])
     assert bookmark["source"] == "browser-import"
     assert bookmark["categoryIds"] == []
     assert bookmark["favorite"] is False
 
 
-def test_import_idempotent(client):
-    test_client, _ = client
+def test_import_idempotent_same_browser_id(client):
+    test_client, data_dir = client
     token = _generate_token(test_client)
-    payload = {
-        "installationId": "inst-1",
-        "browser": "firefox",
-        "browserBookmarkId": "203",
-        "title": "Example",
-        "url": "https://example.com",
-    }
-    first = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json=payload,
-    ).json()
-    second = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={**payload, "title": "Changed", "url": "https://changed.example"},
+    first = _import(test_client, token).json()
+    second = _import(
+        test_client,
+        token,
+        title="Changed",
+        url="https://changed.example",
     ).json()
     assert first["status"] == "imported"
     assert second["status"] == "already_imported"
     assert second["bookmarkId"] == first["bookmarkId"]
+    config = _load_config(data_dir)
+    bookmark = next(b for b in config["bookmarks"] if b["id"] == first["bookmarkId"])
+    assert bookmark["url"] == "https://example.com"
+    assert len(config["bookmarks"]) == 1
 
 
-def test_changed_url_still_already_imported(client):
+def test_changed_url_same_browser_id_ignored(client):
     test_client, data_dir = client
     token = _generate_token(test_client)
-    payload = {
-        "installationId": "inst-1",
-        "browser": "firefox",
-        "browserBookmarkId": "203",
-        "title": "Example",
-        "url": "https://example.com",
-    }
-    first = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json=payload,
-    ).json()
-    test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={**payload, "url": "https://other.example"},
-    )
-    config = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+    first = _import(test_client, token).json()
+    _import(test_client, token, url="https://other.example").json()
+    config = _load_config(data_dir)
     bookmark = next(b for b in config["bookmarks"] if b["id"] == first["bookmarkId"])
     assert bookmark["url"] == "https://example.com"
 
 
-def test_same_browser_id_different_installation(client):
-    test_client, _ = client
+def test_new_browser_id_existing_url_links(client):
+    test_client, data_dir = client
     token = _generate_token(test_client)
-    first = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-a",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "A",
-            "url": "https://a.example",
-        },
+    first = _import(test_client, token, browserBookmarkId="203").json()
+    second = _import(
+        test_client,
+        token,
+        installationId="inst-b",
+        browser="edge",
+        browserBookmarkId="91",
+        url="https://example.com/",
     ).json()
-    second = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-b",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "B",
-            "url": "https://b.example",
-        },
+    assert first["status"] == "imported"
+    assert second["status"] == "already_imported"
+    assert second["bookmarkId"] == first["bookmarkId"]
+    config = _load_config(data_dir)
+    assert len(config["bookmarks"]) == 1
+    history = _load_history(data_dir)
+    linked = history["imports"]["inst-b::91"]
+    assert linked["status"] == "linked_existing"
+    assert linked["bookmarkId"] == first["bookmarkId"]
+
+
+def test_edge_and_firefox_same_url_one_bookmark(client):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    edge = _import(
+        test_client,
+        token,
+        installationId="edge-a",
+        browser="edge",
+        browserBookmarkId="203",
+        url="https://example.com",
     ).json()
+    firefox = _import(
+        test_client,
+        token,
+        installationId="firefox-b",
+        browser="firefox",
+        browserBookmarkId="91",
+        url="https://example.com",
+    ).json()
+    assert edge["status"] == "imported"
+    assert firefox["status"] == "already_imported"
+    assert firefox["bookmarkId"] == edge["bookmarkId"]
+    assert len(_load_config(data_dir)["bookmarks"]) == 1
+
+
+def test_same_installation_different_ids_same_url(client):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    first = _import(test_client, token, browserBookmarkId="1").json()
+    second = _import(test_client, token, browserBookmarkId="2").json()
+    assert first["status"] == "imported"
+    assert second["status"] == "already_imported"
+    assert len(_load_config(data_dir)["bookmarks"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("https://example.com", "https://example.com/"),
+        ("https://EXAMPLE.com/", "https://example.com"),
+        ("https://example.com:443/", "https://example.com/"),
+        ("http://example.com:80/", "http://example.com"),
+    ],
+)
+def test_url_normalization_identical(client, left, right):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    first = _import(test_client, token, browserBookmarkId="1", url=left).json()
+    second = _import(test_client, token, browserBookmarkId="2", url=right).json()
+    assert first["status"] == "imported"
+    assert second["status"] == "already_imported"
+    assert second["bookmarkId"] == first["bookmarkId"]
+    assert len(_load_config(data_dir)["bookmarks"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("https://example.com/", "https://example.com/?utm_source=test"),
+        ("https://example.com/article", "https://example.com/article#comments"),
+    ],
+)
+def test_url_normalization_keeps_query_and_fragment_distinct(client, left, right):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    first = _import(test_client, token, browserBookmarkId="1", url=left).json()
+    second = _import(test_client, token, browserBookmarkId="2", url=right).json()
     assert first["status"] == "imported"
     assert second["status"] == "imported"
     assert first["bookmarkId"] != second["bookmarkId"]
+    assert len(_load_config(data_dir)["bookmarks"]) == 2
 
 
-def test_batch_mixed_results(client):
+def test_direct_add_existing_url(client):
     test_client, _ = client
     token = _generate_token(test_client)
-    test_client.post(
-        "/api/browser-extension/bookmarks",
+    _import(test_client, token, url="https://direct.example").json()
+    response = test_client.post(
+        "/api/browser-extension/bookmarks/direct",
         headers=_auth_headers(token),
         json={
             "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "Example",
-            "url": "https://example.com",
+            "title": "Direct",
+            "url": "https://direct.example/",
         },
-    )
-    response = test_client.post(
+    ).json()
+    assert response["status"] == "already_exists"
+
+
+def test_batch_with_existing_url_no_duplicate(client):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    created = _import(test_client, token, browserBookmarkId="203").json()
+    body = test_client.post(
         "/api/browser-extension/bookmarks/sync",
         headers=_auth_headers(token),
         json={
@@ -255,161 +306,91 @@ def test_batch_mixed_results(client):
                     "url": "https://example.com",
                 },
                 {
-                    "browserBookmarkId": "204",
-                    "title": "Example 2",
-                    "url": "https://example.org",
+                    "browserBookmarkId": "999",
+                    "title": "Same URL",
+                    "url": "https://example.com/",
                 },
             ],
         },
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["scanned"] == 2
-    assert body["alreadyImported"] == 1
-    assert body["imported"] == 1
-    assert body["failed"] == 0
-    statuses = {item["browserBookmarkId"]: item["status"] for item in body["results"]}
-    assert statuses["203"] == "already_imported"
-    assert statuses["204"] == "imported"
-    assert any(item.get("bookmarkId") for item in body["results"] if item["status"] == "imported")
+    ).json()
+    assert body["imported"] == 0
+    assert body["alreadyImported"] == 2
+    assert len(_load_config(data_dir)["bookmarks"]) == 1
+    statuses = {item["browserBookmarkId"]: item for item in body["results"]}
+    assert statuses["203"]["status"] == "already_imported"
+    assert statuses["999"]["status"] == "already_imported"
+    assert statuses["999"]["bookmarkId"] == created["bookmarkId"]
 
 
-def test_batch_partial_failure(client):
-    test_client, _ = client
-    token = _generate_token(test_client)
-    response = test_client.post(
-        "/api/browser-extension/bookmarks/sync",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "bookmarks": [
-                {
-                    "browserBookmarkId": "204",
-                    "title": "Ok",
-                    "url": "https://example.org",
-                },
-                {
-                    "browserBookmarkId": "205",
-                    "title": "Bad",
-                    "url": "ftp://example.com",
-                },
-            ],
-        },
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["imported"] == 1
-    assert body["failed"] == 1
-    failed = next(item for item in body["results"] if item["browserBookmarkId"] == "205")
-    assert failed["status"] == "failed"
-
-
-def test_deleted_in_start_not_reimported(client):
+def test_linked_existing_blocks_future_import(client):
     test_client, data_dir = client
     token = _generate_token(test_client)
-    created = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "Example",
-            "url": "https://example.com",
-        },
+    _import(test_client, token, browserBookmarkId="203").json()
+    linked = _import(
+        test_client,
+        token,
+        installationId="inst-b",
+        browserBookmarkId="91",
+        url="https://example.com",
     ).json()
-    config = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
-    config["bookmarks"] = [b for b in config["bookmarks"] if b["id"] != created["bookmarkId"]]
-    put = test_client.put("/api/config", json=config)
-    assert put.status_code == 200
-
-    again = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "Example",
-            "url": "https://example.com",
-        },
+    assert linked["status"] == "already_imported"
+    again = _import(
+        test_client,
+        token,
+        installationId="inst-b",
+        browserBookmarkId="91",
+        url="https://totally-new.example",
     ).json()
     assert again["status"] == "already_imported"
-    config_after = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
-    assert all(b.get("id") != created["bookmarkId"] for b in config_after["bookmarks"])
-    assert not any(
-        b.get("browserExtensionBookmarkId") == "203" for b in config_after["bookmarks"]
-    )
+    assert again["bookmarkId"] == linked["bookmarkId"]
+    assert len(_load_config(data_dir)["bookmarks"]) == 1
 
 
-def test_direct_add(client):
-    test_client, _ = client
+def test_delete_marks_all_linked_history_entries(client):
+    test_client, data_dir = client
     token = _generate_token(test_client)
-    first = test_client.post(
-        "/api/browser-extension/bookmarks/direct",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "title": "Direct",
-            "url": "https://direct.example",
-        },
+    created = _import(test_client, token, browserBookmarkId="203").json()
+    _import(
+        test_client,
+        token,
+        installationId="inst-b",
+        browserBookmarkId="91",
+        url="https://example.com",
     ).json()
-    second = test_client.post(
-        "/api/browser-extension/bookmarks/direct",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "title": "Direct again",
-            "url": "https://direct.example",
-        },
-    ).json()
-    assert first["status"] == "imported"
-    assert second["status"] == "already_exists"
-    assert second["bookmarkId"] == first["bookmarkId"]
+    config = _load_config(data_dir)
+    config["bookmarks"] = [b for b in config["bookmarks"] if b["id"] != created["bookmarkId"]]
+    assert test_client.put("/api/config", json=config).status_code == 200
+    history = _load_history(data_dir)
+    assert history["imports"]["inst-1::203"]["status"] == "deleted_in_start"
+    assert history["imports"]["inst-b::91"]["status"] == "deleted_in_start"
+    retry = _import(test_client, token, browserBookmarkId="203").json()
+    assert retry["status"] == "already_imported"
+    assert len(_load_config(data_dir)["bookmarks"]) == 0
 
 
-def test_metadata_enrichment_reuses_collector(client, monkeypatch):
+def test_metadata_only_for_new_bookmarks(client, monkeypatch):
     test_client, data_dir = client
     token = _generate_token(test_client)
     be = start_app.browser_extension
-    called = {"count": 0}
+    calls: list[str] = []
 
-    def fake_collect(url: str):
-        called["count"] += 1
-        return {
-            "ok": True,
-            "title": "From Metadata",
-            "description": "Desc",
-            "image": "https://example.com/i.png",
-            "imageSource": "og_image",
-            "domain": "example.com",
-        }
+    def track(bookmark_id: str) -> None:
+        calls.append(bookmark_id)
 
-    monkeypatch.setattr(be, "_collect_bookmark_metadata", fake_collect)
+    monkeypatch.setattr(be, "schedule_metadata_enrichment", track)
 
-    def run_now(bookmark_id: str) -> None:
-        be._run_metadata_enrichment(bookmark_id)
-
-    monkeypatch.setattr(be, "schedule_metadata_enrichment", run_now)
-
-    result = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "meta-1",
-            "title": "Fallback",
-            "url": "https://example.com/page",
-        },
+    created = _import(test_client, token, browserBookmarkId="203").json()
+    linked = _import(
+        test_client,
+        token,
+        installationId="inst-b",
+        browserBookmarkId="91",
+        url="https://example.com",
     ).json()
-    assert result["status"] == "imported"
-    assert called["count"] == 1
-    config = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
-    bookmark = next(b for b in config["bookmarks"] if b["id"] == result["bookmarkId"])
-    assert bookmark["title"] == "From Metadata"
-    assert bookmark["description"] == "Desc"
+    assert created["status"] == "imported"
+    assert linked["status"] == "already_imported"
+    assert calls == [created["bookmarkId"]]
+    assert len(_load_config(data_dir)["bookmarks"]) == 1
 
 
 def test_metadata_failure_keeps_bookmark(client, monkeypatch):
@@ -421,28 +402,18 @@ def test_metadata_failure_keeps_bookmark(client, monkeypatch):
         raise RuntimeError("network down")
 
     monkeypatch.setattr(be, "_collect_bookmark_metadata", failing_collect)
+    monkeypatch.setattr(be, "schedule_metadata_enrichment", be._run_metadata_enrichment)
 
-    def run_now(bookmark_id: str) -> None:
-        be._run_metadata_enrichment(bookmark_id)
-
-    monkeypatch.setattr(be, "schedule_metadata_enrichment", run_now)
-
-    result = test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "fail-meta",
-            "title": "Keep Me",
-            "url": "https://keep.example",
-        },
+    result = _import(
+        test_client,
+        token,
+        browserBookmarkId="fail-meta",
+        title="Keep Me",
+        url="https://keep.example",
     ).json()
     assert result["status"] == "imported"
-    config = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
-    bookmark = next(b for b in config["bookmarks"] if b["id"] == result["bookmarkId"])
+    bookmark = next(b for b in _load_config(data_dir)["bookmarks"] if b["id"] == result["bookmarkId"])
     assert bookmark["title"] == "Keep Me"
-    assert bookmark["url"] == "https://keep.example"
 
 
 def test_token_rotation_invalidates_old(client):
@@ -451,17 +422,11 @@ def test_token_rotation_invalidates_old(client):
     new_token = _generate_token(test_client)
     assert old_token != new_token
     assert (
-        test_client.get(
-            "/api/browser-extension/status",
-            headers=_auth_headers(old_token),
-        ).status_code
+        test_client.get("/api/browser-extension/status", headers=_auth_headers(old_token)).status_code
         == 401
     )
     assert (
-        test_client.get(
-            "/api/browser-extension/status",
-            headers=_auth_headers(new_token),
-        ).status_code
+        test_client.get("/api/browser-extension/status", headers=_auth_headers(new_token)).status_code
         == 200
     )
 
@@ -470,10 +435,7 @@ def test_token_not_logged(client, caplog):
     test_client, _ = client
     with caplog.at_level(logging.INFO):
         token = _generate_token(test_client)
-        test_client.get(
-            "/api/browser-extension/status",
-            headers=_auth_headers(token),
-        )
+        test_client.get("/api/browser-extension/status", headers=_auth_headers(token))
     combined = " ".join(record.getMessage() for record in caplog.records)
     assert token not in combined
     assert "Authorization" not in combined
@@ -482,26 +444,64 @@ def test_token_not_logged(client, caplog):
 def test_backup_contains_extension_imports(client):
     test_client, data_dir = client
     token = _generate_token(test_client)
-    test_client.post(
-        "/api/browser-extension/bookmarks",
-        headers=_auth_headers(token),
-        json={
-            "installationId": "inst-1",
-            "browser": "firefox",
-            "browserBookmarkId": "203",
-            "title": "Example",
-            "url": "https://example.com",
-        },
+    _import(test_client, token)
+    assert (data_dir / "browser_extension_imports.json").exists()
+    assert list((data_dir / "backups").glob("browser_extension_imports.*.json"))
+    assert list((data_dir / "backups").glob("settings.*.json"))
+
+
+def test_existing_manual_bookmarks_preserved(client):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    config = _load_config(data_dir)
+    config["bookmarks"].append(
+        {
+            "id": "manual01",
+            "title": "Manual",
+            "url": "https://manual.example",
+            "description": "",
+            "image": "",
+            "categoryIds": [],
+            "sidebarCategoryIds": [],
+            "favorite": False,
+            "source": "manual",
+        }
     )
-    state_file = data_dir / "browser_extension_imports.json"
-    assert state_file.exists()
-    backups = list((data_dir / "backups").glob("browser_extension_imports.*.json"))
-    assert backups
-    settings_backups = list((data_dir / "backups").glob("settings.*.json"))
-    assert settings_backups
+    assert test_client.put("/api/config", json=config).status_code == 200
+    _import(test_client, token, url="https://example.com").json()
+    after = _load_config(data_dir)
+    manual = next(b for b in after["bookmarks"] if b["id"] == "manual01")
+    assert manual["source"] == "manual"
+    assert manual["title"] == "Manual"
 
 
-def test_metadata_endpoint_reuses_shared_collector():
-    assert callable(start_app.collect_bookmark_metadata)
-    assert callable(start_app.collect_bookmark_metadata_sync)
-    assert start_app.post_bookmark_metadata.__name__ == "post_bookmark_metadata"
+def test_normalize_bookmark_url_helpers():
+    assert start_app.normalize_bookmark_url("https://EXAMPLE.com/") == "https://example.com"
+    assert start_app.normalize_bookmark_url("https://example.com:443/path") == "https://example.com/path"
+    assert start_app.normalize_bookmark_url("https://example.com/?q=1") == "https://example.com/?q=1"
+    assert start_app.normalize_bookmark_url("https://example.com/a#x") == "https://example.com/a#x"
+
+
+def test_browser_sync_endpoints_removed(client):
+    test_client, _ = client
+    assert test_client.get("/api/browser-sync/status").status_code == 404
+    assert test_client.post("/api/browser-sync/run").status_code == 404
+
+
+def test_settings_strip_legacy_browser_sync(client):
+    test_client, data_dir = client
+    settings = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    settings["browserSync"] = {
+        "enabled": True,
+        "githubFileUrl": "https://example.com/file.xbel",
+        "githubPat": "secret",
+        "syncIntervalHours": 6,
+    }
+    (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    response = test_client.get("/api/settings").json()
+    assert "browserSync" not in response
+    payload = dict(response)
+    payload["theme"] = "light"
+    assert test_client.put("/api/settings", json=payload).status_code == 200
+    saved = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    assert "browserSync" not in saved

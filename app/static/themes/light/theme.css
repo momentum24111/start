@@ -148,12 +148,6 @@ body {
   --settings-section-title-size: 0.78rem;
   --settings-section-title-tracking: 0.04em;
   --secret-field-mask-fg: #516379;
-  --browser-sync-status-label-fg: #516379;
-  --browser-sync-status-time-fg: #182332;
-  --browser-sync-status-stat-label-fg: #6e879f;
-  --browser-sync-status-stat-value-fg: #182332;
-  --browser-sync-status-empty-fg: #516379;
-  --browser-sync-status-error-fg: #b52d2d;
   --browser-extension-token-bg: rgba(81, 99, 121, 0.08);
   --browser-extension-token-border: rgba(81, 99, 121, 0.22);
   --browser-extension-token-fg: #182332;
@@ -229,33 +223,6 @@ body {
 
 .topbar-search__field:focus-within .topbar-search__icon {
   color: var(--search-icon-focus-fg);
-}
-
-.browser-sync-status--empty,
-.browser-sync-status--loading {
-  color: var(--browser-sync-status-empty-fg);
-}
-
-.browser-sync-status__label {
-  color: var(--browser-sync-status-label-fg);
-}
-
-.browser-sync-status__time {
-  color: var(--browser-sync-status-time-fg);
-  font-weight: 600;
-}
-
-.browser-sync-status__stat-label {
-  color: var(--browser-sync-status-stat-label-fg);
-}
-
-.browser-sync-status__stat-value {
-  color: var(--browser-sync-status-stat-value-fg);
-  font-weight: 600;
-}
-
-.browser-sync-status--error {
-  color: var(--browser-sync-status-error-fg);
 }
 
 .fab {

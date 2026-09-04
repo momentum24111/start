@@ -361,19 +361,6 @@ function normalizeGlobalShortcuts(value) {
   return normalized;
 }
 
-function normalizeBrowserSyncSettings(value) {
-  const source = value && typeof value === "object" ? value : {};
-  const parsedInterval = Number(source.syncIntervalHours);
-  return {
-    enabled: Boolean(source.enabled),
-    githubFileUrl: String(source.githubFileUrl || "").trim(),
-    githubPat: String(source.githubPat || "").trim(),
-    syncIntervalHours: Number.isFinite(parsedInterval)
-      ? Math.min(168, Math.max(1, parsedInterval))
-      : 6
-  };
-}
-
 function normalizeBrowserExtensionSettings(value) {
   const source = value && typeof value === "object" ? value : {};
   return {
@@ -2331,7 +2318,6 @@ async function bootstrap() {
     categoryAccentStrength: normalizeCategoryAccentStrength(settings?.categoryAccentStrength),
     elementSize: normalizeElementSize(settings?.elementSize),
     globalShortcuts: normalizeGlobalShortcuts(settings?.globalShortcuts),
-    browserSync: normalizeBrowserSyncSettings(settings?.browserSync),
     browserExtension: normalizeBrowserExtensionSettings(settings?.browserExtension),
     navViewModes: normalizeNavViewModes(settings?.navViewModes),
     navSortSettings: normalizeNavSortSettings(settings?.navSortSettings),
@@ -2497,7 +2483,6 @@ async function persistSettings() {
     categoryAccentStrength: normalizeCategoryAccentStrength(saved?.categoryAccentStrength),
     elementSize: normalizeElementSize(saved?.elementSize),
     globalShortcuts: normalizeGlobalShortcuts(saved?.globalShortcuts),
-    browserSync: normalizeBrowserSyncSettings(saved?.browserSync),
     browserExtension: normalizeBrowserExtensionSettings(saved?.browserExtension),
     activeNavId: resolveActiveNavId(state.config, saved),
     navViewModes: normalizeNavViewModes(saved?.navViewModes),
@@ -5154,17 +5139,6 @@ function refreshSettingsModalTexts(form) {
   });
   form.querySelector("[data-settings-actions-label]")?.replaceChildren(t("ui.actions"));
   form.querySelector("[data-settings-restart-label]")?.replaceChildren(t("ui.restartApp"));
-  form.querySelector("[data-settings-browser-sync-title]")?.replaceChildren(t("ui.browserSync"));
-  const browserSyncToggle = form.querySelector("#browser-sync-enabled");
-  const browserSyncToggleLabel = browserSyncToggle?.closest(".toggle-switch");
-  const browserSyncEnabledLabel = t("ui.browserSyncEnabled");
-  if (browserSyncToggle) browserSyncToggle.setAttribute("aria-label", browserSyncEnabledLabel);
-  if (browserSyncToggleLabel) browserSyncToggleLabel.title = browserSyncEnabledLabel;
-  form.querySelector("[data-settings-browser-sync-url-label]")?.replaceChildren(t("ui.browserSyncGithubUrl"));
-  form.querySelector("[data-settings-browser-sync-pat-label]")?.replaceChildren(t("ui.browserSyncGithubPat"));
-  form.querySelector("[data-settings-browser-sync-interval-label]")?.replaceChildren(t("ui.browserSyncInterval"));
-  form.querySelector("[data-settings-browser-sync-status-label]")?.replaceChildren(t("ui.browserSyncStatus"));
-  form.querySelector("[data-browser-sync-run] .btn__label")?.replaceChildren(t("ui.browserSyncRunNow"));
   form.querySelector("[data-settings-browser-extension-title]")?.replaceChildren(t("ui.browserExtension"));
   form.querySelector("[data-settings-browser-extension-status-label]")?.replaceChildren(t("ui.browserExtensionStatus"));
   form.querySelector("[data-settings-browser-extension-token-label]")?.replaceChildren(t("ui.browserExtensionToken"));
@@ -5176,13 +5150,6 @@ function refreshSettingsModalTexts(form) {
   );
   form.querySelector("[data-browser-extension-revoke] .btn__label")?.replaceChildren(t("ui.browserExtensionRevokeToken"));
   renderBrowserExtensionStatus(form);
-  form.querySelectorAll("[data-secret-field-edit] .btn__label").forEach((label) => {
-    label.textContent = t("ui.edit");
-  });
-  const browserSyncStatusEl = form.querySelector("[data-browser-sync-status]");
-  if (browserSyncStatusEl?._lastBrowserSyncStatus !== undefined) {
-    renderBrowserSyncStatus(browserSyncStatusEl, browserSyncStatusEl._lastBrowserSyncStatus);
-  }
   form.closest(".modal")?.querySelector("[data-cancel] .btn__label")?.replaceChildren(t("ui.close"));
 }
 
@@ -5244,122 +5211,6 @@ async function showBrowserExtensionTokenModal(token) {
     saveLabel: t("ui.close"),
     showCancel: false,
     onSave: async () => {}
-  });
-}
-
-function maskSecretDisplay(value) {
-  if (!value) return "";
-  return "\u2022".repeat(Math.min(Math.max(value.length, 8), 32));
-}
-
-function initSecretField(wrap, { onChange } = {}) {
-  if (!wrap) return null;
-  const input = wrap.querySelector(".secret-field__input");
-  const editBtn = wrap.querySelector("[data-secret-field-edit]");
-  if (!input || !editBtn) return null;
-
-  const getValue = () => wrap.dataset.secretValue || "";
-  const setValue = (next) => {
-    wrap.dataset.secretValue = next ?? "";
-    if (input.classList.contains("is-locked")) {
-      input.value = maskSecretDisplay(wrap.dataset.secretValue);
-    } else {
-      input.value = wrap.dataset.secretValue;
-    }
-  };
-  const lock = () => {
-    input.classList.add("is-locked");
-    input.readOnly = true;
-    input.tabIndex = -1;
-    input.setAttribute("aria-readonly", "true");
-    input.value = maskSecretDisplay(getValue());
-  };
-  const unlock = () => {
-    input.classList.remove("is-locked");
-    input.readOnly = false;
-    input.tabIndex = 0;
-    input.removeAttribute("aria-readonly");
-    input.value = getValue();
-    input.focus();
-    if (typeof input.select === "function") input.select();
-  };
-
-  editBtn.addEventListener("click", () => {
-    if (input.disabled || !input.classList.contains("is-locked")) return;
-    unlock();
-  });
-  input.addEventListener("input", () => {
-    wrap.dataset.secretValue = input.value;
-    onChange?.(input.value);
-  });
-
-  lock();
-  return { getValue, setValue, lock, unlock, input, editBtn };
-}
-
-function setBrowserSyncStatusMessage(container, className, message) {
-  if (!container) return;
-  container.className = `browser-sync-status ${className}`.trim();
-  container.replaceChildren(document.createTextNode(message));
-  container._lastBrowserSyncStatus = undefined;
-}
-
-function renderBrowserSyncStatus(container, status) {
-  if (!container) return;
-  container._lastBrowserSyncStatus = status;
-  if (!status?.lastSync) {
-    setBrowserSyncStatusMessage(container, "browser-sync-status--empty", t("ui.browserSyncNever"));
-    return;
-  }
-  const last = status.lastSync;
-  if (!last.ok) {
-    container.className = "browser-sync-status browser-sync-status--error";
-    container.replaceChildren();
-    const label = document.createElement("span");
-    label.className = "browser-sync-status__label";
-    label.textContent = t("ui.browserSyncLastFailedLabel");
-    const message = document.createElement("span");
-    message.className = "browser-sync-status__message";
-    message.textContent = last.error || "?";
-    container.append(label, document.createTextNode(" "), message);
-    return;
-  }
-  container.className = "browser-sync-status browser-sync-status--ok";
-  container.replaceChildren();
-  const label = document.createElement("span");
-  label.className = "browser-sync-status__label";
-  label.textContent = t("ui.browserSyncLastSyncLabel");
-  const time = document.createElement("time");
-  time.className = "browser-sync-status__time";
-  if (last.at) time.dateTime = last.at;
-  time.textContent = last.at || "";
-  const stats = document.createElement("ul");
-  stats.className = "browser-sync-status__stats";
-  [
-    ["browserSyncImported", last.imported || 0],
-    ["browserSyncReimported", last.reimported || 0],
-    ["browserSyncDisappeared", last.disappeared || 0]
-  ].forEach(([key, value]) => {
-    const item = document.createElement("li");
-    item.className = "browser-sync-status__stat";
-    const statLabel = document.createElement("span");
-    statLabel.className = "browser-sync-status__stat-label";
-    statLabel.textContent = t(`ui.${key}`);
-    const statValue = document.createElement("span");
-    statValue.className = "browser-sync-status__stat-value";
-    statValue.textContent = String(value);
-    item.append(statLabel, statValue);
-    stats.append(item);
-  });
-  container.append(label, time, stats);
-}
-
-function updateBrowserSyncFieldsVisibility(form, enabled) {
-  form.querySelectorAll("[data-browser-sync-field]").forEach((row) => {
-    row.classList.toggle("hidden", !enabled);
-    row.querySelectorAll("input, button").forEach((control) => {
-      control.disabled = !enabled;
-    });
   });
 }
 
@@ -6481,8 +6332,6 @@ function openSettingsModal() {
     .map((lang) => `<option value="${lang.code}" ${state.settings.language === lang.code ? "selected" : ""}>${lang.name}</option>`)
     .join("");
   const globalShortcuts = normalizeGlobalShortcuts(state.settings.globalShortcuts);
-  const browserSync = normalizeBrowserSyncSettings(state.settings.browserSync);
-  if (!state.settings.browserSync) state.settings.browserSync = browserSync;
   const browserExtension = normalizeBrowserExtensionSettings(state.settings.browserExtension);
   if (!state.settings.browserExtension) state.settings.browserExtension = browserExtension;
   const shortcutRows = GLOBAL_SHORTCUT_ACTIONS.map((action) => `
@@ -6525,50 +6374,6 @@ function openSettingsModal() {
         ${ELEMENT_SIZE_OPTIONS.map((size) => `<button type="button" class="theme-option ${currentElementSize === size ? "active" : ""}" data-element-size="${size}">${t(`ui.size${size.charAt(0).toUpperCase()}${size.slice(1)}`)}</button>`).join("")}
       </div>
     </div>
-    <div class="settings-section-header">
-      <div class="settings-section-title" data-settings-browser-sync-title>${t("ui.browserSync")}</div>
-      <label class="toggle-switch" title="${t("ui.browserSyncEnabled")}">
-        <input id="browser-sync-enabled" name="browserSyncEnabled" type="checkbox" aria-label="${t("ui.browserSyncEnabled")}" ${browserSync.enabled ? "checked" : ""} />
-        <span class="toggle-track"><span class="toggle-thumb"></span></span>
-      </label>
-    </div>
-    <div class="form-row ${browserSync.enabled ? "" : "hidden"}" data-browser-sync-field>
-      <label data-settings-browser-sync-url-label for="browser-sync-url">${t("ui.browserSyncGithubUrl")}</label>
-      <input id="browser-sync-url" name="githubFileUrl" type="url" value="${browserSync.githubFileUrl}" placeholder="https://github.com/user/repo/blob/main/bookmarks.xbel" />
-    </div>
-    <div class="form-row ${browserSync.enabled ? "" : "hidden"}" data-browser-sync-field>
-      <label data-settings-browser-sync-pat-label for="browser-sync-pat">${t("ui.browserSyncGithubPat")}</label>
-      <div class="secret-field" data-secret-field>
-        <input
-          id="browser-sync-pat"
-          class="secret-field__input is-locked"
-          name="githubPatDisplay"
-          type="text"
-          value=""
-          readonly
-          tabindex="-1"
-          autocomplete="off"
-          data-lpignore="true"
-          data-1p-ignore
-          data-form-type="other"
-          aria-readonly="true"
-        />
-        <button type="button" class="btn btn--ghost btn--compact secret-field__edit" data-secret-field-edit>
-          <span class="btn__label">${t("ui.edit")}</span>
-        </button>
-      </div>
-    </div>
-    <div class="form-row ${browserSync.enabled ? "" : "hidden"}" data-browser-sync-field>
-      <label data-settings-browser-sync-interval-label for="browser-sync-interval">${t("ui.browserSyncInterval")}</label>
-      <input id="browser-sync-interval" name="syncIntervalHours" type="number" min="1" max="168" step="1" value="${browserSync.syncIntervalHours}" />
-    </div>
-    <div class="form-row ${browserSync.enabled ? "" : "hidden"}" data-browser-sync-field>
-      <label data-settings-browser-sync-status-label>${t("ui.browserSyncStatus")}</label>
-      <div class="browser-sync-actions">
-        <button type="button" class="btn btn--ghost" data-browser-sync-run><span class="btn__label">${t("ui.browserSyncRunNow")}</span></button>
-        <div class="browser-sync-status browser-sync-status--loading" data-browser-sync-status>${t("ui.browserSyncLoading")}</div>
-      </div>
-    </div>
     <div class="settings-section-title" data-settings-browser-extension-title>${t("ui.browserExtension")}</div>
     <div class="form-row">
       <label data-settings-browser-extension-status-label>${t("ui.browserExtensionStatus")}</label>
@@ -6580,7 +6385,7 @@ function openSettingsModal() {
     </div>
     <div class="form-row">
       <label data-settings-browser-extension-actions-label>${t("ui.actions")}</label>
-      <div class="browser-sync-actions">
+      <div class="settings-inline-actions">
         <button type="button" class="btn btn--ghost" data-browser-extension-generate><span class="btn__label">${browserExtension.configured ? t("ui.browserExtensionRegenerateToken") : t("ui.browserExtensionGenerateToken")}</span></button>
         <button type="button" class="btn btn--ghost" data-browser-extension-revoke ${browserExtension.configured ? "" : "disabled"}><span class="btn__label">${t("ui.browserExtensionRevokeToken")}</span></button>
       </div>
@@ -6600,68 +6405,6 @@ function openSettingsModal() {
   form.querySelector("[data-restart-app]")?.addEventListener("click", () => {
     void runAppRestartFromSettings();
   });
-  const browserSyncEnabledInput = form.querySelector("input[name='browserSyncEnabled']");
-  const browserSyncUrlInput = form.querySelector("input[name='githubFileUrl']");
-  const browserSyncIntervalInput = form.querySelector("input[name='syncIntervalHours']");
-  const browserSyncStatusEl = form.querySelector("[data-browser-sync-status]");
-  const browserSyncRunBtn = form.querySelector("[data-browser-sync-run]");
-  const browserSyncSecretField = initSecretField(form.querySelector("[data-secret-field]"), {
-    onChange: () => {
-      applyBrowserSyncToState();
-      scheduleSettingsPersist();
-    }
-  });
-  browserSyncSecretField?.setValue(browserSync.githubPat);
-  const applyBrowserSyncToState = () => {
-    state.settings.browserSync = normalizeBrowserSyncSettings({
-      enabled: Boolean(browserSyncEnabledInput?.checked),
-      githubFileUrl: browserSyncUrlInput?.value || "",
-      githubPat: browserSyncSecretField?.getValue() || "",
-      syncIntervalHours: browserSyncIntervalInput?.value || 6
-    });
-  };
-  const refreshBrowserSyncStatus = async () => {
-    if (!browserSyncStatusEl) return;
-    try {
-      const status = await api.getBrowserSyncStatus();
-      renderBrowserSyncStatus(browserSyncStatusEl, status);
-    } catch {
-      setBrowserSyncStatusMessage(browserSyncStatusEl, "browser-sync-status--error", t("ui.browserSyncStatusFailed"));
-    }
-  };
-  browserSyncEnabledInput?.addEventListener("change", () => {
-    applyBrowserSyncToState();
-    updateBrowserSyncFieldsVisibility(form, state.settings.browserSync.enabled);
-    scheduleSettingsPersist(0);
-  });
-  browserSyncUrlInput?.addEventListener("input", () => {
-    applyBrowserSyncToState();
-    scheduleSettingsPersist();
-  });
-  browserSyncIntervalInput?.addEventListener("input", () => {
-    applyBrowserSyncToState();
-    scheduleSettingsPersist();
-  });
-  browserSyncRunBtn?.addEventListener("click", async () => {
-    applyBrowserSyncToState();
-    await api.saveSettings(deepClone(state.settings));
-    browserSyncRunBtn.disabled = true;
-    setBrowserSyncStatusMessage(browserSyncStatusEl, "browser-sync-status--loading", t("ui.browserSyncRunning"));
-    try {
-      const result = await api.runBrowserSync();
-      if (result?.ok) {
-        state.config = normalizeConfig(await api.getConfig());
-        render();
-      }
-      await refreshBrowserSyncStatus();
-    } catch {
-      setBrowserSyncStatusMessage(browserSyncStatusEl, "browser-sync-status--error", t("ui.browserSyncStatusFailed"));
-    } finally {
-      browserSyncRunBtn.disabled = !state.settings.browserSync.enabled;
-    }
-  });
-  updateBrowserSyncFieldsVisibility(form, browserSync.enabled);
-  void refreshBrowserSyncStatus();
   const browserExtensionGenerateBtn = form.querySelector("[data-browser-extension-generate]");
   const browserExtensionRevokeBtn = form.querySelector("[data-browser-extension-revoke]");
   browserExtensionGenerateBtn?.addEventListener("click", async () => {

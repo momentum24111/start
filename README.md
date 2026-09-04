@@ -68,7 +68,7 @@ Everything runs locally, directly and extremely fast.
 ## Architecture
 
 ```text
-Browser
+Browser / Browser Extension
    ↓
 FastAPI Backend
    ↓
@@ -93,7 +93,22 @@ Local Favicon Cache
 
 - `app/data/config.json`
 - `app/data/settings.json`
+- `app/data/browser_extension_imports.json`
 
+### Browser Integration
+
+The browser is not the leading instance. It is only a collection tool for new bookmarks.
+
+```text
+Browser
+  → start Browser Extension
+  → start API
+```
+
+`start` owns categories, descriptions, organization, favorites, and metadata.
+Browser changes to already imported bookmarks are not synced back into `start`.
+
+There is no GitHub/XBEL server sync.
 ---
 
 ## Installation
@@ -161,7 +176,9 @@ app/
 
 ### Browser Extension
 
-The companion browser extension can import bookmarks into `start` via a Bearer-token API.
+Bookmarks are imported exclusively through the companion Browser Extension and the
+Bearer-token API. Duplicate detection uses browser import history plus normalized URL
+matching, so the same page from Edge and Firefox becomes one `start` bookmark.
 
 See [docs/browser-extension-api.md](docs/browser-extension-api.md).
 
@@ -191,12 +208,13 @@ Local files containing potentially private data are excluded from version contro
 ```text
 app/data/config.json
 app/data/settings.json
-app/data/browser_sync.json
 app/data/browser_extension_imports.json
 app/data/backups/
 app/static/assets/favicon-cache/
 ```
 
+After upgrading from older versions, a leftover `app/data/browser_sync.json` from the
+removed GitHub/XBEL sync may still exist. It is unused and can be deleted manually.
 ---
 
 ## Why Start?

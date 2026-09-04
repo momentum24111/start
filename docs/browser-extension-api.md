@@ -4,14 +4,22 @@ Technical integration notes for the `start` Browser Extension.
 
 ## Overview
 
-The extension sends browser bookmarks to `start` over a dedicated API.
+Browser bookmarks enter `start` only through the companion Browser Extension:
+
+```text
+Browser
+  → start Browser Extension
+  → start API
+  → normal start bookmark logic
+```
+
+There is **no** GitHub file, GitHub token, XBEL download, or server-side periodic sync.
+
 Imported bookmarks become normal `start` bookmarks (`source: "browser-import"`) in **Unsorted**.
 
-There is **no** two-way sync. `start` remains the source of truth.
-
-The existing GitHub/XBEL browser sync remains available in parallel. Its import history
-(`browser_sync.json`) uses different IDs and is **not** merged with extension IDs, because
-XBEL bookmark IDs are not reliably mappable to `installationId + browserBookmarkId`.
+There is **no** two-way sync. `start` remains the source of truth for categories,
+descriptions, organization, favorites, and metadata. Later browser edits to an already
+processed bookmark are ignored.
 
 ## Authentication
 
@@ -19,7 +27,7 @@ XBEL bookmark IDs are not reliably mappable to `installationId + browserBookmark
 Authorization: Bearer <API_TOKEN>
 ```
 
-- Configure the token in `start`: Settings → Integrations → Browser Extension → Generate token
+- Configure the token in `start`: Settings → Browser Extension → Generate token
 - The plaintext token is shown **once**
 - `start` stores only a SHA-256 hash in `settings.json` (`browserExtension.apiTokenHash`)
 - Token rotation invalidates the previous token
@@ -70,9 +78,6 @@ Responses:
 { "status": "already_imported", "bookmarkId": "<START_BOOKMARK_ID>" }
 ```
 
-Identity key: `installationId + browserBookmarkId`  
-Changes in the browser (title/URL) do **not** overwrite existing `start` bookmarks.
-
 ### Batch sync
 
 `POST /api/browser-extension/bookmarks/sync`
@@ -91,13 +96,7 @@ Changes in the browser (title/URL) do **not** overwrite existing `start` bookmar
 }
 ```
 
-Max batch size: `5000`.
-
-Response includes per-item `results` for delete-after-import.
-
-Bookmarks previously imported for the same `installationId` but missing from the batch
-may be marked `missing_in_browser` in the import history. Status `deleted_in_start` is never
-overwritten by `missing_in_browser`.
+Max batch size: `5000`. Response includes per-item `results` for delete-after-import.
 
 ### Direct add (current page)
 
@@ -111,54 +110,74 @@ overwritten by `missing_in_browser`.
 }
 ```
 
-Responses: `imported` or `already_exists` (URL match against existing bookmarks).
+Responses: `imported` or `already_exists`.
+
+## Deduplication
+
+Two separate identities:
+
+| Concept | Key | Purpose |
+|---------|-----|---------|
+| Browser import identity | `installationId + browserBookmarkId` | Was this browser bookmark already processed? |
+| start bookmark identity | normalized URL | Is this page already a start bookmark? |
+
+Import order:
+
+1. If the browser import identity is already in history → `already_imported` (no overwrite)
+2. Else if the normalized URL already exists → link history (`linked_existing` internally), API still returns `already_imported`
+3. Else create a new bookmark → `imported` + metadata enrichment
+
+Multiple browser IDs (Edge, Firefox, different installations) may point at the same start bookmark.
+
+### URL normalization (conservative)
+
+Used only for deduplication:
+
+- trim whitespace
+- lowercase scheme and hostname
+- drop default ports `:80` / `:443`
+- treat empty path and `/` as identical
+
+Not stripped in v1: query parameters, fragments, `www`, http↔https conversion.
 
 ## Import history
 
 Stored in `app/data/browser_extension_imports.json` (included in normal JSON backups).
 
-Statuses:
-
 | Status | Meaning |
 |--------|---------|
-| `imported` | Successfully imported |
-| `deleted_in_start` | Bookmark deleted in `start`; will not be re-imported |
-| `missing_in_browser` | No longer present in a full batch sync |
+| `imported` | New start bookmark created |
+| `linked_existing` | Browser ID linked to an already existing URL |
+| `deleted_in_start` | Linked start bookmark was deleted; no re-import |
+| `missing_in_browser` | Absent from a later full batch sync |
+
+Deleting a start bookmark marks **all** history rows that reference that `bookmarkId` as `deleted_in_start`.
 
 ## Metadata enrichment
 
-Every newly created extension bookmark triggers the same logic as UI
-**Edit → Reload information** (`POST /api/bookmark-metadata` / `collect_bookmark_metadata`).
+Only when a **new** start bookmark is created. Linking an existing URL does **not** reload metadata.
 
-Enrichment runs in a small background worker pool after the import is committed.
-Metadata failures are logged and do **not** roll back the bookmark.
+Uses the same logic as UI **Edit → Reload information**.
 
 ## Reverse proxy / Authelia
 
-The web UI may stay behind Authelia. The extension uses Bearer tokens and should call
-`start` directly for:
+Allow Bearer access for:
 
 ```text
 /api/browser-extension/*
 ```
 
-Example (placeholder only): allow this path without Authelia session auth on
-`https://<START_HOST>`, while keeping `/api/settings/browser-extension/*` protected by the
-normal UI authentication.
+Keep `/api/settings/browser-extension/*` behind normal UI authentication.
 
-## CORS
+## Legacy note
 
-Browser extension background scripts typically do not require permissive CORS.
-`start` does **not** enable `Access-Control-Allow-Origin: *`.
-
-## SSRF note
-
-Metadata fetching requests arbitrary page URLs server-side (same as the existing
-“Reload information” feature). There is currently no private-IP blocklist. Expose the
-extension API only on trusted networks / behind appropriate access controls.
+Older installs may still have a leftover `app/data/browser_sync.json` from the removed
+GitHub/XBEL sync. It is unused and can be deleted manually. `start` never deletes it
+automatically.
 
 ## Security notes
 
 - Never put the API token in URL query parameters
 - Never commit real tokens
 - Example placeholder: `<API_TOKEN>`
+- Metadata fetching requests arbitrary URLs server-side (same as “Reload information”)

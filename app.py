@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
 import uvicorn
@@ -29,14 +29,6 @@ BASE_DIR = Path(__file__).resolve().parent
 APP_DIR = BASE_DIR / "app"
 
 import importlib.util
-
-_browser_sync_spec = importlib.util.spec_from_file_location(
-    "browser_sync", APP_DIR / "browser_sync.py"
-)
-if _browser_sync_spec is None or _browser_sync_spec.loader is None:
-    raise RuntimeError("browser_sync module not found")
-browser_sync = importlib.util.module_from_spec(_browser_sync_spec)
-_browser_sync_spec.loader.exec_module(browser_sync)
 
 _browser_extension_spec = importlib.util.spec_from_file_location(
     "browser_extension", APP_DIR / "browser_extension.py"
@@ -769,6 +761,67 @@ def normalize_page_url(raw_url: str) -> str:
     return raw_url.strip()
 
 
+def normalize_bookmark_url(raw_url: str) -> str:
+    """
+    Conservative URL normalization for bookmark deduplication.
+
+    - trim whitespace
+    - lowercase scheme and hostname
+    - drop default ports (:80 / :443)
+    - treat empty path and "/" as identical
+    Does NOT strip query, fragment, www, or change http↔https.
+    """
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = f"https://{text}"
+    parsed = urlparse(text)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"}:
+        return text
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return text
+
+    if ":" in hostname:
+        host_part = f"[{hostname}]"
+    else:
+        host_part = hostname
+
+    port = parsed.port
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        netloc = host_part
+    else:
+        netloc = f"{host_part}:{port}"
+
+    path = parsed.path or ""
+    # Keep "/" when query/fragment is present so ?q=1 stays "/?q=1".
+    if path == "/" and not parsed.query and not parsed.fragment:
+        path = ""
+
+    return urlunparse((scheme, netloc, path, "", parsed.query, parsed.fragment))
+
+
+def find_bookmark_by_normalized_url(config: dict, url: str) -> dict | None:
+    """Find a bookmark whose URL matches after normalize_bookmark_url."""
+    target = normalize_bookmark_url(url)
+    if not target:
+        return None
+    bookmarks = config.get("bookmarks", [])
+    if not isinstance(bookmarks, list):
+        return None
+    for bookmark in bookmarks:
+        if not isinstance(bookmark, dict):
+            continue
+        existing = str(bookmark.get("url") or "").strip()
+        if not existing:
+            continue
+        if normalize_bookmark_url(existing) == target:
+            return bookmark
+    return None
+
+
 def _parse_sizes_attr(sizes_val: str) -> int:
     """Largest edge length from a sizes attribute (e.g. '16x16 32x32')."""
     if not sizes_val or not sizes_val.strip():
@@ -1395,14 +1448,6 @@ async def collect_bookmark_metadata(raw_url: str) -> dict:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_bootstrap()
-    browser_sync.configure(
-        data_dir=DATA_DIR,
-        load_json=load_json,
-        save_json=save_json,
-        create_backup=create_backup,
-        migrate_config=migrate_config,
-    )
-    browser_sync.ensure_bootstrap()
     browser_extension.configure(
         data_dir=DATA_DIR,
         load_json=load_json,
@@ -1411,13 +1456,11 @@ async def lifespan(_: FastAPI):
         migrate_config=migrate_config,
         collect_bookmark_metadata=collect_bookmark_metadata_sync,
         apply_metadata_to_bookmark=apply_metadata_to_bookmark,
-        normalize_page_url=normalize_page_url,
+        normalize_bookmark_url=normalize_bookmark_url,
+        find_bookmark_by_url=find_bookmark_by_normalized_url,
     )
-    browser_extension.set_config_lock(browser_sync.get_config_lock())
     browser_extension.ensure_bootstrap()
-    browser_sync.start_scheduler()
     yield
-    browser_sync.stop_scheduler()
 
 
 app = FastAPI(title="Start", version="2.0.0", lifespan=lifespan)
@@ -1456,7 +1499,7 @@ def get_config() -> dict:
 
 @app.put("/api/config")
 def put_config(payload: dict) -> dict:
-    with browser_sync.config_lock():
+    with browser_extension.config_lock():
         old_config = migrate_config(load_json(CONFIG_FILE, context="api:put_config:before"))
         normalized = migrate_config(payload)
         encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -1471,13 +1514,13 @@ def put_config(payload: dict) -> dict:
         }
         create_backup(CONFIG_FILE)
         save_json(CONFIG_FILE, normalized, context="api:put_config")
-        browser_sync.on_config_saved(old_config, normalized)
         browser_extension.on_config_saved(old_config, normalized)
     return {"ok": True}
 
 
 def _sanitize_settings_for_client(settings: dict) -> dict:
     sanitized = dict(settings) if isinstance(settings, dict) else {}
+    sanitized.pop("browserSync", None)
     sanitized["browserExtension"] = browser_extension.public_browser_extension_settings(sanitized)
     return sanitized
 
@@ -1500,6 +1543,7 @@ def put_settings(payload: dict) -> dict:
     if not isinstance(existing, dict):
         existing = {}
     merged = dict(payload)
+    merged.pop("browserSync", None)
     merged["browserExtension"] = browser_extension.merge_browser_extension_settings(
         existing,
         payload.get("browserExtension"),
@@ -1513,18 +1557,7 @@ def put_settings(payload: dict) -> dict:
     }
     create_backup(SETTINGS_FILE)
     save_json(SETTINGS_FILE, merged, context="api:put_settings")
-    browser_sync.on_settings_saved()
     return {"ok": True}
-
-
-@app.get("/api/browser-sync/status")
-def get_browser_sync_status() -> dict:
-    return browser_sync.get_status()
-
-
-@app.post("/api/browser-sync/run")
-def post_browser_sync_run() -> dict:
-    return browser_sync.process_sync(trigger="manual")
 
 
 @app.get("/api/debug/storage")
@@ -1794,6 +1827,12 @@ def get_app_index() -> HTMLResponse:
         media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.api_route("/api/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+def api_not_found(full_path: str):
+    """Ensure unknown /api/* paths return 404 instead of StaticFiles 405."""
+    raise HTTPException(status_code=404, detail="Not Found")
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
