@@ -173,6 +173,16 @@ function normalizeBookmarkEntry(raw) {
   if (browserId) bookmark.browserId = browserId;
   const browserFolderPath = String(raw?.browserFolderPath || "").trim();
   if (browserFolderPath) bookmark.browserFolderPath = browserFolderPath;
+  const browserExtensionInstallationId = String(raw?.browserExtensionInstallationId || "").trim();
+  if (browserExtensionInstallationId) {
+    bookmark.browserExtensionInstallationId = browserExtensionInstallationId;
+  }
+  const browserExtensionBookmarkId = String(raw?.browserExtensionBookmarkId || "").trim();
+  if (browserExtensionBookmarkId) {
+    bookmark.browserExtensionBookmarkId = browserExtensionBookmarkId;
+  }
+  const browserExtensionBrowser = String(raw?.browserExtensionBrowser || "").trim();
+  if (browserExtensionBrowser) bookmark.browserExtensionBrowser = browserExtensionBrowser;
   const createdAt = normalizeCreatedAt(raw?.createdAt);
   if (createdAt) bookmark.createdAt = createdAt;
   return bookmark;

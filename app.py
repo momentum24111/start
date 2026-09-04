@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,13 +12,14 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urljoin, urlparse
 
 import httpx
 import uvicorn
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +37,16 @@ if _browser_sync_spec is None or _browser_sync_spec.loader is None:
     raise RuntimeError("browser_sync module not found")
 browser_sync = importlib.util.module_from_spec(_browser_sync_spec)
 _browser_sync_spec.loader.exec_module(browser_sync)
+
+_browser_extension_spec = importlib.util.spec_from_file_location(
+    "browser_extension", APP_DIR / "browser_extension.py"
+)
+if _browser_extension_spec is None or _browser_extension_spec.loader is None:
+    raise RuntimeError("browser_extension module not found")
+browser_extension = importlib.util.module_from_spec(_browser_extension_spec)
+_browser_extension_spec.loader.exec_module(browser_extension)
+
+logger = logging.getLogger("start")
 
 STATIC_DIR = APP_DIR / "static"
 DATA_DIR = APP_DIR / "data"
@@ -72,6 +84,58 @@ class FaviconRequest(BaseModel):
 
 
 class BookmarkMetadataRequest(BaseModel):
+    url: str = Field(min_length=3, max_length=4096)
+
+
+class BrowserExtensionStatusResponse(BaseModel):
+    success: bool = True
+    application: str = "start"
+    apiVersion: int = browser_extension.API_VERSION
+
+
+class BrowserBookmarkImportRequest(BaseModel):
+    installationId: str = Field(min_length=1, max_length=128)
+    browser: str = Field(default="unknown", max_length=64)
+    browserBookmarkId: str = Field(min_length=1, max_length=256)
+    title: str = Field(default="", max_length=2048)
+    url: str = Field(min_length=3, max_length=4096)
+
+
+class BrowserBookmarkImportResponse(BaseModel):
+    status: str
+    bookmarkId: str | None = None
+
+
+class BrowserBookmarkBatchItem(BaseModel):
+    browserBookmarkId: str = Field(min_length=1, max_length=256)
+    title: str = Field(default="", max_length=2048)
+    url: str = Field(min_length=3, max_length=4096)
+
+
+class BrowserBookmarkBatchRequest(BaseModel):
+    installationId: str = Field(min_length=1, max_length=128)
+    browser: str = Field(default="unknown", max_length=64)
+    bookmarks: list[BrowserBookmarkBatchItem] = Field(default_factory=list)
+
+
+class BrowserBookmarkBatchResult(BaseModel):
+    browserBookmarkId: str
+    status: str
+    bookmarkId: str | None = None
+
+
+class BrowserBookmarkBatchResponse(BaseModel):
+    scanned: int
+    alreadyImported: int
+    imported: int
+    failed: int
+    durationMs: int
+    results: list[BrowserBookmarkBatchResult]
+
+
+class BrowserDirectImportRequest(BaseModel):
+    installationId: str = Field(min_length=1, max_length=128)
+    title: str = Field(default="", max_length=2048)
     url: str = Field(min_length=3, max_length=4096)
 
 
@@ -119,8 +183,13 @@ def load_json(path: Path, *, context: str = "unknown") -> dict:
 
 
 def save_json(path: Path, data: dict, *, context: str = "unknown") -> None:
-    with path.open("w", encoding="utf-8") as file:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    with temp_path.open("w", encoding="utf-8") as file:
         json.dump(data, file, ensure_ascii=False, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp_path, path)
     RUNTIME_STATE["last_written_file"] = str(path.resolve())
     RUNTIME_STATE["last_written_at"] = _timestamp_now()
     RUNTIME_STATE["last_write_context"] = context
@@ -178,12 +247,27 @@ def _normalize_bookmark(raw: dict, *, category_id: str | None = None) -> dict:
         bookmark["openMode"] = raw["openMode"]
     if raw.get("shortcut"):
         bookmark["shortcut"] = raw["shortcut"]
+    domain = str(raw.get("domain") or "").strip()
+    if domain:
+        bookmark["domain"] = domain
+    image_source = str(raw.get("imageSource") or "").strip()
+    if image_source:
+        bookmark["imageSource"] = image_source
     browser_id = str(raw.get("browserId") or "").strip()
     if browser_id:
         bookmark["browserId"] = browser_id
     folder_path = str(raw.get("browserFolderPath") or "").strip()
     if folder_path:
         bookmark["browserFolderPath"] = folder_path
+    extension_installation_id = str(raw.get("browserExtensionInstallationId") or "").strip()
+    if extension_installation_id:
+        bookmark["browserExtensionInstallationId"] = extension_installation_id
+    extension_bookmark_id = str(raw.get("browserExtensionBookmarkId") or "").strip()
+    if extension_bookmark_id:
+        bookmark["browserExtensionBookmarkId"] = extension_bookmark_id
+    extension_browser = str(raw.get("browserExtensionBrowser") or "").strip()
+    if extension_browser:
+        bookmark["browserExtensionBrowser"] = extension_browser
     created_at = str(raw.get("createdAt") or "").strip()
     if created_at:
         bookmark["createdAt"] = created_at
@@ -648,7 +732,9 @@ def recover_config_from_backups() -> dict | None:
     return None
 
 
-def create_backup(path: Path) -> Path:
+def create_backup(path: Path) -> Path | None:
+    if not path.exists():
+        return None
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     backup_file = BACKUP_DIR / f"{path.stem}.{timestamp}.json"
     shutil.copy2(path, backup_file)
@@ -1144,6 +1230,168 @@ async def resolve_favicon_candidates(raw_url: str) -> list[str]:
     return _finalize_favicon_candidates(scored)
 
 
+def apply_metadata_to_bookmark(bookmark: dict, metadata: dict) -> bool:
+    """Apply the same fields as the UI 'Informationen neu laden' path."""
+    if not bookmark or not isinstance(metadata, dict) or metadata.get("ok") is False:
+        return False
+    changed = False
+    title = str(metadata.get("title") or "").strip()
+    if title:
+        bookmark["title"] = title
+        changed = True
+    description = str(metadata.get("description") or "").strip()
+    if description != str(bookmark.get("description") or "").strip():
+        bookmark["description"] = description
+        changed = True
+    domain = str(metadata.get("domain") or "").strip()
+    if domain and domain != str(bookmark.get("domain") or "").strip():
+        bookmark["domain"] = domain
+        changed = True
+    image = str(metadata.get("image") or "").strip()
+    if image and image != str(bookmark.get("image") or "").strip():
+        bookmark["image"] = image
+        changed = True
+    image_source = str(metadata.get("imageSource") or "").strip()
+    if image_source and image_source != str(bookmark.get("imageSource") or "").strip():
+        bookmark["imageSource"] = image_source
+        changed = True
+    return changed
+
+
+def collect_bookmark_metadata_sync(raw_url: str) -> dict:
+    """Synchronous wrapper used by browser-extension background enrichment."""
+    page_url = normalize_page_url(raw_url)
+    if is_probably_image_url(page_url):
+        parsed = urlparse(page_url)
+        return {
+            "ok": True,
+            "title": "",
+            "description": "",
+            "image": page_url,
+            "imageSource": "favicon",
+            "domain": format_hostname_domain(parsed.hostname or ""),
+        }
+    try:
+        with httpx.Client(follow_redirects=True, timeout=10.0) as client:
+            response = client.get(page_url, headers=FETCH_HEADERS)
+            response.raise_for_status()
+            final_url = str(response.url)
+            html_text = response.text
+            image, image_source = _resolve_bookmark_preview_image_sync(client, html_text, final_url)
+    except Exception:
+        return bookmark_metadata_failure(page_url)
+
+    title = extract_page_title(html_text)
+    description = extract_page_description(html_text)
+    parsed = urlparse(final_url)
+    domain = format_hostname_domain(parsed.hostname or "")
+    return {
+        "ok": True,
+        "title": title,
+        "description": description,
+        "image": image,
+        "imageSource": image_source,
+        "domain": domain,
+    }
+
+
+def _resolve_bookmark_preview_image_sync(
+    client: httpx.Client, html_text: str, final_url: str
+) -> tuple[str, str]:
+    base = final_url
+    parsed_final = urlparse(final_url)
+    page_favicon_ico = f"{parsed_final.scheme}://{parsed_final.netloc}/favicon.ico"
+
+    image = _extract_og_image_url(html_text, base)
+    if image:
+        return image, "og_image"
+
+    image = _extract_twitter_image_url(html_text, base)
+    if image:
+        return image, "twitter_image"
+
+    apple_entries = _html_link_apple_icon_entries(html_text, base)
+    if apple_entries:
+        apple_entries.sort(key=lambda row: -row[0])
+        return apple_entries[0][1], "apple_touch_icon"
+
+    manifest_entries = _collect_manifest_png_entries_sync(client, html_text, base)
+    image = _largest_png_favicon_url(html_text, base, manifest_entries)
+    if image:
+        return image, "png_favicon"
+
+    return page_favicon_ico, "favicon"
+
+
+def _collect_manifest_png_entries_sync(
+    client: httpx.Client, html_text: str, base_url: str
+) -> list[tuple[int, int, str]]:
+    out: list[tuple[int, int, str]] = []
+    for manifest_url in extract_web_manifest_urls(html_text, base_url):
+        try:
+            response = client.get(
+                manifest_url,
+                headers={
+                    "accept": (
+                        "application/manifest+json,application/json;q=0.9,"
+                        "text/plain;q=0.1,*/*;q=0.05"
+                    )
+                },
+            )
+            response.raise_for_status()
+            if len(response.content) > 2_000_000:
+                continue
+            data = json.loads(response.text.lstrip("\ufeff"))
+            if not isinstance(data, dict):
+                continue
+            out.extend(_manifest_png_entries_from_data(data, manifest_url))
+        except Exception:
+            continue
+    return out
+
+
+async def collect_bookmark_metadata(raw_url: str) -> dict:
+    """Shared metadata collector for UI 'Informationen neu laden' and API."""
+    page_url = normalize_page_url(raw_url)
+    if is_probably_image_url(page_url):
+        parsed = urlparse(page_url)
+        return {
+            "ok": True,
+            "title": "",
+            "description": "",
+            "image": page_url,
+            "imageSource": "favicon",
+            "domain": format_hostname_domain(parsed.hostname or ""),
+        }
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=10.0) as client:
+            response = await client.get(
+                page_url,
+                headers=FETCH_HEADERS,
+            )
+            response.raise_for_status()
+            final_url = str(response.url)
+            html_text = response.text
+            image, image_source = await resolve_bookmark_preview_image(client, html_text, final_url)
+    except Exception:
+        return bookmark_metadata_failure(page_url)
+
+    title = extract_page_title(html_text)
+    description = extract_page_description(html_text)
+    parsed = urlparse(final_url)
+    domain = format_hostname_domain(parsed.hostname or "")
+
+    return {
+        "ok": True,
+        "title": title,
+        "description": description,
+        "image": image,
+        "imageSource": image_source,
+        "domain": domain,
+    }
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_bootstrap()
@@ -1155,6 +1403,18 @@ async def lifespan(_: FastAPI):
         migrate_config=migrate_config,
     )
     browser_sync.ensure_bootstrap()
+    browser_extension.configure(
+        data_dir=DATA_DIR,
+        load_json=load_json,
+        save_json=save_json,
+        create_backup=create_backup,
+        migrate_config=migrate_config,
+        collect_bookmark_metadata=collect_bookmark_metadata_sync,
+        apply_metadata_to_bookmark=apply_metadata_to_bookmark,
+        normalize_page_url=normalize_page_url,
+    )
+    browser_extension.set_config_lock(browser_sync.get_config_lock())
+    browser_extension.ensure_bootstrap()
     browser_sync.start_scheduler()
     yield
     browser_sync.stop_scheduler()
@@ -1212,25 +1472,47 @@ def put_config(payload: dict) -> dict:
         create_backup(CONFIG_FILE)
         save_json(CONFIG_FILE, normalized, context="api:put_config")
         browser_sync.on_config_saved(old_config, normalized)
+        browser_extension.on_config_saved(old_config, normalized)
     return {"ok": True}
+
+
+def _sanitize_settings_for_client(settings: dict) -> dict:
+    sanitized = dict(settings) if isinstance(settings, dict) else {}
+    sanitized["browserExtension"] = browser_extension.public_browser_extension_settings(sanitized)
+    return sanitized
 
 
 @app.get("/api/settings")
 def get_settings() -> dict:
-    return load_json(SETTINGS_FILE, context="api:get_settings")
+    settings = load_json(SETTINGS_FILE, context="api:get_settings")
+    if not isinstance(settings, dict):
+        settings = {}
+    if "browserExtension" not in settings:
+        settings["browserExtension"] = browser_extension.default_browser_extension_settings()
+    return _sanitize_settings_for_client(settings)
 
 
 @app.put("/api/settings")
 def put_settings(payload: dict) -> dict:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid settings payload")
+    existing = load_json(SETTINGS_FILE, context="api:put_settings:before")
+    if not isinstance(existing, dict):
+        existing = {}
+    merged = dict(payload)
+    merged["browserExtension"] = browser_extension.merge_browser_extension_settings(
+        existing,
+        payload.get("browserExtension"),
+    )
+    encoded = json.dumps(merged, ensure_ascii=False, sort_keys=True).encode("utf-8")
     RUNTIME_STATE["last_settings_put_summary"] = {
         "at": _timestamp_now(),
         "sha256": hashlib.sha256(encoded).hexdigest(),
         "bytes": len(encoded),
-        "keys": sorted(payload.keys()) if isinstance(payload, dict) else [],
+        "keys": sorted(merged.keys()),
     }
     create_backup(SETTINGS_FILE)
-    save_json(SETTINGS_FILE, payload, context="api:put_settings")
+    save_json(SETTINGS_FILE, merged, context="api:put_settings")
     browser_sync.on_settings_saved()
     return {"ok": True}
 
@@ -1299,44 +1581,138 @@ def get_languages() -> dict:
 
 @app.post("/api/bookmark-metadata")
 async def post_bookmark_metadata(payload: BookmarkMetadataRequest) -> dict:
-    page_url = normalize_page_url(payload.url)
-    if is_probably_image_url(page_url):
-        parsed = urlparse(page_url)
-        return {
-            "ok": True,
-            "title": "",
-            "description": "",
-            "image": page_url,
-            "imageSource": "favicon",
-            "domain": format_hostname_domain(parsed.hostname or ""),
-        }
+    return await collect_bookmark_metadata(payload.url)
 
+
+def require_browser_extension_auth(
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    token = browser_extension.extract_bearer_token(authorization)
+    settings = load_json(SETTINGS_FILE, context="browser_extension:auth")
+    if not browser_extension.verify_api_token(token, settings):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+@app.get("/api/browser-extension/status", response_model=BrowserExtensionStatusResponse)
+def get_browser_extension_status(
+    _: None = Depends(require_browser_extension_auth),
+) -> BrowserExtensionStatusResponse:
+    return BrowserExtensionStatusResponse(
+        success=True,
+        application="start",
+        apiVersion=browser_extension.API_VERSION,
+    )
+
+
+@app.post("/api/browser-extension/bookmarks", response_model=BrowserBookmarkImportResponse)
+def post_browser_extension_bookmark(
+    payload: BrowserBookmarkImportRequest,
+    _: None = Depends(require_browser_extension_auth),
+) -> BrowserBookmarkImportResponse:
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=10.0) as client:
-            response = await client.get(
-                page_url,
-                headers=FETCH_HEADERS,
+        result = browser_extension.import_browser_bookmark(
+            installation_id=payload.installationId,
+            browser=payload.browser,
+            browser_bookmark_id=payload.browserBookmarkId,
+            title=payload.title,
+            url=payload.url,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if code == "invalid_url":
+            raise HTTPException(status_code=400, detail="Invalid URL") from exc
+        raise HTTPException(status_code=400, detail="Invalid request") from exc
+    return BrowserBookmarkImportResponse(
+        status=str(result.get("status") or "failed"),
+        bookmarkId=result.get("bookmarkId"),
+    )
+
+
+@app.post("/api/browser-extension/bookmarks/sync", response_model=BrowserBookmarkBatchResponse)
+def post_browser_extension_bookmarks_sync(
+    payload: BrowserBookmarkBatchRequest,
+    _: None = Depends(require_browser_extension_auth),
+) -> BrowserBookmarkBatchResponse:
+    if len(payload.bookmarks) > browser_extension.MAX_BATCH_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch exceeds maximum of {browser_extension.MAX_BATCH_SIZE} bookmarks",
+        )
+    try:
+        result = browser_extension.import_browser_bookmarks_batch(
+            installation_id=payload.installationId,
+            browser=payload.browser,
+            bookmarks=[item.model_dump() for item in payload.bookmarks],
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if code == "batch_too_large":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Batch exceeds maximum of {browser_extension.MAX_BATCH_SIZE} bookmarks",
+            ) from exc
+        raise HTTPException(status_code=400, detail="Invalid request") from exc
+    return BrowserBookmarkBatchResponse(
+        scanned=int(result.get("scanned") or 0),
+        alreadyImported=int(result.get("alreadyImported") or 0),
+        imported=int(result.get("imported") or 0),
+        failed=int(result.get("failed") or 0),
+        durationMs=int(result.get("durationMs") or 0),
+        results=[
+            BrowserBookmarkBatchResult(
+                browserBookmarkId=str(item.get("browserBookmarkId") or ""),
+                status=str(item.get("status") or "failed"),
+                bookmarkId=item.get("bookmarkId"),
             )
-            response.raise_for_status()
-            final_url = str(response.url)
-            html = response.text
-            image, image_source = await resolve_bookmark_preview_image(client, html, final_url)
-    except Exception:
-        return bookmark_metadata_failure(page_url)
+            for item in result.get("results") or []
+            if isinstance(item, dict)
+        ],
+    )
 
-    title = extract_page_title(html)
-    description = extract_page_description(html)
-    parsed = urlparse(final_url)
-    domain = format_hostname_domain(parsed.hostname or "")
 
+@app.post("/api/browser-extension/bookmarks/direct", response_model=BrowserBookmarkImportResponse)
+def post_browser_extension_bookmark_direct(
+    payload: BrowserDirectImportRequest,
+    _: None = Depends(require_browser_extension_auth),
+) -> BrowserBookmarkImportResponse:
+    try:
+        result = browser_extension.import_direct_bookmark(
+            installation_id=payload.installationId,
+            title=payload.title,
+            url=payload.url,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if code == "invalid_url":
+            raise HTTPException(status_code=400, detail="Invalid URL") from exc
+        raise HTTPException(status_code=400, detail="Invalid request") from exc
+    return BrowserBookmarkImportResponse(
+        status=str(result.get("status") or "failed"),
+        bookmarkId=result.get("bookmarkId"),
+    )
+
+
+@app.post("/api/settings/browser-extension/generate-token")
+def post_generate_browser_extension_token() -> dict:
+    """UI endpoint (behind reverse-proxy auth). Returns plaintext token once."""
+    result = browser_extension.rotate_api_token()
     return {
         "ok": True,
-        "title": title,
-        "description": description,
-        "image": image,
-        "imageSource": image_source,
-        "domain": domain,
+        "token": result["token"],
+        "prefix": result["prefix"],
+        "createdAt": result["createdAt"],
+        "configured": True,
     }
+
+
+@app.post("/api/settings/browser-extension/revoke-token")
+def post_revoke_browser_extension_token() -> dict:
+    return browser_extension.revoke_api_token()
+
+
+@app.get("/api/settings/browser-extension/status")
+def get_browser_extension_token_status() -> dict:
+    return browser_extension.get_token_status()
 
 
 @app.post("/api/favicon")

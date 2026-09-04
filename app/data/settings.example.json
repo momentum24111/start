@@ -14,6 +14,11 @@
     "githubPat": "",
     "syncIntervalHours": 6
   },
+  "browserExtension": {
+    "apiTokenHash": "",
+    "apiTokenPrefix": "",
+    "createdAt": null
+  },
   "activeNavId": "all",
   "navViewModes": {},
   "navSortSettings": {},

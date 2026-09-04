@@ -157,6 +157,13 @@ app/
 - Adjustable category accent strength
 - Adjustable element sizes
 - Restart application directly from the UI
+- Browser Extension API token management
+
+### Browser Extension
+
+The companion browser extension can import bookmarks into `start` via a Bearer-token API.
+
+See [docs/browser-extension-api.md](docs/browser-extension-api.md).
 
 ---
 
@@ -184,6 +191,8 @@ Local files containing potentially private data are excluded from version contro
 ```text
 app/data/config.json
 app/data/settings.json
+app/data/browser_sync.json
+app/data/browser_extension_imports.json
 app/data/backups/
 app/static/assets/favicon-cache/
 ```

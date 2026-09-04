@@ -70,6 +70,10 @@ def config_lock():
         yield
 
 
+def get_config_lock() -> threading.RLock:
+    return _config_lock
+
+
 def ensure_bootstrap() -> None:
     example = _paths["state_example"]
     target = _paths["state_file"]

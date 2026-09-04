@@ -3268,6 +3268,53 @@ textarea {
   gap: 0.3rem;
 }
 
+.browser-extension-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.browser-extension-panel__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.85rem;
+}
+
+.browser-extension-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.75rem;
+}
+
+.browser-extension-token-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.browser-extension-token-modal__token {
+  display: block;
+  padding: 0.75rem 0.9rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  border-radius: var(--browser-extension-token-radius, 0.55rem);
+  border: 1px solid var(--browser-extension-token-border);
+  background: var(--browser-extension-token-bg);
+  color: var(--browser-extension-token-fg);
+}
+
+.settings-section-title--sub {
+  margin-top: 0.35rem;
+  padding-top: 0.55rem;
+  border-top: none;
+}
+
 .settings-shortcut-name {
   padding-top: 0.45rem;
 }
