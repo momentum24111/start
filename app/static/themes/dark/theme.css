@@ -159,7 +159,6 @@ body {
   --browser-extension-token-border: rgba(168, 182, 197, 0.22);
   --browser-extension-token-fg: #ecf2fb;
   --browser-extension-token-radius: 0.55rem;
-  --browser-extension-status-active-fg: #6dcea0;
   --bookmark-browser-path-fg: #7f92a8;
   --unsorted-filter-dropdown-bg: #212c38;
   --unsorted-filter-dropdown-shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
@@ -258,14 +257,6 @@ body {
 
 .browser-sync-status--error {
   color: var(--browser-sync-status-error-fg);
-}
-
-.browser-extension-status-value.is-active {
-  color: var(--browser-extension-status-active-fg);
-}
-
-.browser-extension-token-value {
-  color: var(--browser-sync-status-time-fg);
 }
 
 .fab {

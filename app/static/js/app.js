@@ -5165,11 +5165,10 @@ function refreshSettingsModalTexts(form) {
   form.querySelector("[data-settings-browser-sync-interval-label]")?.replaceChildren(t("ui.browserSyncInterval"));
   form.querySelector("[data-settings-browser-sync-status-label]")?.replaceChildren(t("ui.browserSyncStatus"));
   form.querySelector("[data-browser-sync-run] .btn__label")?.replaceChildren(t("ui.browserSyncRunNow"));
-  form.querySelector("[data-settings-integrations-title]")?.replaceChildren(t("ui.integrations"));
   form.querySelector("[data-settings-browser-extension-title]")?.replaceChildren(t("ui.browserExtension"));
-  form.querySelector("[data-settings-browser-extension-api-label]")?.replaceChildren(t("ui.browserExtensionApi"));
   form.querySelector("[data-settings-browser-extension-status-label]")?.replaceChildren(t("ui.browserExtensionStatus"));
   form.querySelector("[data-settings-browser-extension-token-label]")?.replaceChildren(t("ui.browserExtensionToken"));
+  form.querySelector("[data-settings-browser-extension-actions-label]")?.replaceChildren(t("ui.actions"));
   form.querySelector("[data-browser-extension-generate] .btn__label")?.replaceChildren(
     state.settings.browserExtension?.configured
       ? t("ui.browserExtensionRegenerateToken")
@@ -5196,19 +5195,17 @@ function renderBrowserExtensionStatus(form) {
   const generateBtn = form.querySelector("[data-browser-extension-generate]");
   if (statusValue) {
     statusValue.textContent = extension.configured
-      ? t("ui.browserExtensionStatusActive")
+      ? t("ui.browserExtensionStatusConfigured")
       : t("ui.browserExtensionStatusNotConfigured");
-    statusValue.classList.toggle("is-active", extension.configured);
   }
   if (tokenValue) {
     tokenValue.textContent = extension.configured
-      ? interpolateLabel(t("ui.browserExtensionTokenMasked"), {
-          prefix: extension.apiTokenPrefix || "••••"
-        })
-      : "—";
+      ? t("ui.browserExtensionTokenConfigured")
+      : t("ui.browserExtensionTokenMissing");
   }
   if (revokeBtn instanceof HTMLButtonElement) {
-    revokeBtn.hidden = !extension.configured;
+    revokeBtn.disabled = !extension.configured;
+    revokeBtn.hidden = false;
   }
   if (generateBtn) {
     generateBtn.querySelector(".btn__label")?.replaceChildren(
@@ -6572,23 +6569,20 @@ function openSettingsModal() {
         <div class="browser-sync-status browser-sync-status--loading" data-browser-sync-status>${t("ui.browserSyncLoading")}</div>
       </div>
     </div>
-    <div class="settings-section-title" data-settings-integrations-title>${t("ui.integrations")}</div>
-    <div class="settings-section-title settings-section-title--sub" data-settings-browser-extension-title>${t("ui.browserExtension")}</div>
+    <div class="settings-section-title" data-settings-browser-extension-title>${t("ui.browserExtension")}</div>
     <div class="form-row">
-      <label data-settings-browser-extension-api-label>${t("ui.browserExtensionApi")}</label>
-      <div class="browser-extension-panel">
-        <div class="browser-extension-panel__row">
-          <span data-settings-browser-extension-status-label>${t("ui.browserExtensionStatus")}</span>
-          <strong class="browser-extension-status-value" data-browser-extension-status-value>${browserExtension.configured ? t("ui.browserExtensionStatusActive") : t("ui.browserExtensionStatusNotConfigured")}</strong>
-        </div>
-        <div class="browser-extension-panel__row">
-          <span data-settings-browser-extension-token-label>${t("ui.browserExtensionToken")}</span>
-          <span class="browser-extension-token-value" data-browser-extension-token-value>${browserExtension.configured ? interpolateLabel(t("ui.browserExtensionTokenMasked"), { prefix: browserExtension.apiTokenPrefix || "••••" }) : "—"}</span>
-        </div>
-        <div class="browser-extension-actions">
-          <button type="button" class="btn btn--ghost" data-browser-extension-generate><span class="btn__label">${browserExtension.configured ? t("ui.browserExtensionRegenerateToken") : t("ui.browserExtensionGenerateToken")}</span></button>
-          <button type="button" class="btn btn--ghost" data-browser-extension-revoke ${browserExtension.configured ? "" : "hidden"}><span class="btn__label">${t("ui.browserExtensionRevokeToken")}</span></button>
-        </div>
+      <label data-settings-browser-extension-status-label>${t("ui.browserExtensionStatus")}</label>
+      <div data-browser-extension-status-value>${browserExtension.configured ? t("ui.browserExtensionStatusConfigured") : t("ui.browserExtensionStatusNotConfigured")}</div>
+    </div>
+    <div class="form-row">
+      <label data-settings-browser-extension-token-label>${t("ui.browserExtensionToken")}</label>
+      <div data-browser-extension-token-value>${browserExtension.configured ? t("ui.browserExtensionTokenConfigured") : t("ui.browserExtensionTokenMissing")}</div>
+    </div>
+    <div class="form-row">
+      <label data-settings-browser-extension-actions-label>${t("ui.actions")}</label>
+      <div class="browser-sync-actions">
+        <button type="button" class="btn btn--ghost" data-browser-extension-generate><span class="btn__label">${browserExtension.configured ? t("ui.browserExtensionRegenerateToken") : t("ui.browserExtensionGenerateToken")}</span></button>
+        <button type="button" class="btn btn--ghost" data-browser-extension-revoke ${browserExtension.configured ? "" : "disabled"}><span class="btn__label">${t("ui.browserExtensionRevokeToken")}</span></button>
       </div>
     </div>
     <div class="settings-section-title" data-settings-shortcuts-label>${t("ui.shortcuts")}</div>
@@ -6695,9 +6689,11 @@ function openSettingsModal() {
       });
     } finally {
       browserExtensionGenerateBtn.disabled = false;
+      renderBrowserExtensionStatus(form);
     }
   });
   browserExtensionRevokeBtn?.addEventListener("click", async () => {
+    if (browserExtensionRevokeBtn.disabled) return;
     let confirmed = false;
     const body = document.createElement("p");
     body.textContent = t("ui.browserExtensionTokenRevokeConfirm");
@@ -6731,7 +6727,7 @@ function openSettingsModal() {
         onSave: async () => {}
       });
     } finally {
-      browserExtensionRevokeBtn.disabled = false;
+      renderBrowserExtensionStatus(form);
     }
   });
   renderBrowserExtensionStatus(form);
