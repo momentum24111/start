@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to Start are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [2.1.0] - 2026-12-04
+
+### Added
+
+- MCP server at `/mcp` (JSON-RPC 2.0 over HTTP) in the same FastAPI process.
+- Agent access panel in the settings with MCP address, token, copy buttons and a
+  ready-made client configuration (JSON and `claude mcp add`).
+- Named agent tokens with one-time plaintext reveal, prefix, creation time,
+  last-used time and individual revoke.
+- 16 MCP tools covering overview, categories, bookmarks, services, settings and a
+  full-config replacement; `add_service` links a new self-hosted service with
+  category, metadata and cached favicon in one call.
+- `docs/mcp-api.md` with protocol, tools, security notes and reverse-proxy setup.
+- Tests for authentication, token lifecycle, tool calls, destructive confirmations
+  and secret isolation (`tests/test_mcp.py`).
+
+### Changed
+
+- The favicon download logic is shared between the UI endpoint and the MCP server.
+- Settings responses expose the public agent-token list (labels and prefixes only).
+- Application version is now `2.1.0`.
+
+### Security
+
+- Agent tokens are stored as SHA-256 hashes; plaintext is never persisted.
+- `PUT /api/settings` ignores `agentAccess`, so saving settings cannot erase tokens.
+- MCP tools cannot read or manage tokens; token management stays in the UI.

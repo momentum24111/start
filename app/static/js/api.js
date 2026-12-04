@@ -24,5 +24,18 @@ export const api = {
   generateBrowserExtensionToken: () =>
     request("/api/settings/browser-extension/generate-token", { method: "POST", headers, body: "{}" }),
   revokeBrowserExtensionToken: () =>
-    request("/api/settings/browser-extension/revoke-token", { method: "POST", headers, body: "{}" })
+    request("/api/settings/browser-extension/revoke-token", { method: "POST", headers, body: "{}" }),
+  getAgentAccess: () => request("/api/settings/agent-access"),
+  createAgentAccessToken: (label) =>
+    request("/api/settings/agent-access/tokens", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ label })
+    }),
+  revokeAgentAccessToken: (id) =>
+    request(`/api/settings/agent-access/tokens/${encodeURIComponent(id)}/revoke`, {
+      method: "POST",
+      headers,
+      body: "{}"
+    })
 };

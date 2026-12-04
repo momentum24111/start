@@ -4938,3 +4938,97 @@ body.bookmark-drag-active--multi .sidebar-link.is-drop-target--multi {
     right: calc(0.1rem * var(--element-scale));
   }
 }
+
+/* --- Agent access (MCP) ------------------------------------------------ */
+
+.agent-access-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.agent-access-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.agent-access-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--browser-extension-token-border);
+  border-radius: var(--browser-extension-token-radius);
+  background: var(--browser-extension-token-bg);
+  color: var(--browser-extension-token-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.agent-access-code.is-empty {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+
+.agent-access-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.agent-access-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--browser-extension-token-border);
+  border-radius: var(--browser-extension-token-radius);
+  background: var(--browser-extension-token-bg);
+}
+
+.agent-access-entry__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.agent-access-entry__meta span {
+  color: var(--muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.agent-access-snippet {
+  width: 100%;
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  overflow-x: auto;
+  border: 1px solid var(--browser-extension-token-border);
+  border-radius: var(--browser-extension-token-radius);
+  background: var(--browser-extension-token-bg);
+  color: var(--browser-extension-token-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .agent-access-row {
+    flex-wrap: wrap;
+  }
+
+  .agent-access-row > .btn {
+    width: 100%;
+  }
+}

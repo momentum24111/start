@@ -5149,6 +5149,19 @@ function refreshSettingsModalTexts(form) {
       : t("ui.browserExtensionGenerateToken")
   );
   form.querySelector("[data-browser-extension-revoke] .btn__label")?.replaceChildren(t("ui.browserExtensionRevokeToken"));
+  form.querySelector("[data-settings-agent-access-title]")?.replaceChildren(t("ui.agentAccess"));
+  form.querySelector("[data-settings-agent-access-intro]")?.replaceChildren(t("ui.agentAccessIntro"));
+  form.querySelector("[data-settings-agent-access-url-label]")?.replaceChildren(t("ui.agentAccessAddress"));
+  form.querySelector("[data-settings-agent-access-token-label]")?.replaceChildren(t("ui.agentAccessToken"));
+  form.querySelector("[data-settings-agent-access-token-hint]")?.replaceChildren(t("ui.agentAccessTokenHint"));
+  form.querySelector("[data-settings-agent-access-label-label]")?.replaceChildren(t("ui.agentAccessLabel"));
+  form.querySelector("[data-settings-agent-access-list-label]")?.replaceChildren(t("ui.agentAccessTokens"));
+  form.querySelector("[data-settings-agent-access-snippet-title]")?.replaceChildren(t("ui.agentAccessSnippet"));
+  form.querySelector("[data-settings-agent-access-snippet-hint]")?.replaceChildren(t("ui.agentAccessSnippetHint"));
+  form.querySelectorAll("[data-copy-agent-url] .btn__label, [data-copy-agent-token] .btn__label, [data-copy-agent-snippet] .btn__label").forEach((label) => {
+    label.replaceChildren(t("ui.agentAccessCopy"));
+  });
+  form.querySelector("[data-agent-access-create] .btn__label")?.replaceChildren(t("ui.agentAccessCreate"));
   renderBrowserExtensionStatus(form);
   form.closest(".modal")?.querySelector("[data-cancel] .btn__label")?.replaceChildren(t("ui.close"));
 }
@@ -6390,6 +6403,40 @@ function openSettingsModal() {
         <button type="button" class="btn btn--ghost" data-browser-extension-revoke ${browserExtension.configured ? "" : "disabled"}><span class="btn__label">${t("ui.browserExtensionRevokeToken")}</span></button>
       </div>
     </div>
+    <div class="settings-section-title" data-settings-agent-access-title>${t("ui.agentAccess")}</div>
+    <p class="agent-access-hint" data-settings-agent-access-intro>${t("ui.agentAccessIntro")}</p>
+    <div class="form-row">
+      <label data-settings-agent-access-url-label>${t("ui.agentAccessAddress")}</label>
+      <div class="agent-access-row">
+        <code class="agent-access-code" data-agent-access-url>${window.location.origin}/mcp</code>
+        <button type="button" class="btn btn--ghost btn--compact" data-copy-agent-url><span class="btn__label">${t("ui.agentAccessCopy")}</span></button>
+      </div>
+    </div>
+    <div class="form-row">
+      <label data-settings-agent-access-token-label>${t("ui.agentAccessToken")}</label>
+      <div class="agent-access-row">
+        <code class="agent-access-code" data-agent-access-token>${t("ui.agentAccessTokenMissing")}</code>
+        <button type="button" class="btn btn--ghost btn--compact" data-copy-agent-token disabled><span class="btn__label">${t("ui.agentAccessCopy")}</span></button>
+      </div>
+      <p class="agent-access-hint" data-settings-agent-access-token-hint>${t("ui.agentAccessTokenHint")}</p>
+    </div>
+    <div class="form-row">
+      <label data-settings-agent-access-label-label>${t("ui.agentAccessLabel")}</label>
+      <div class="agent-access-row">
+        <input name="agentAccessLabel" type="text" maxlength="80" placeholder="${t("ui.agentAccessLabelPlaceholder")}" />
+        <button type="button" class="btn btn--ghost btn--compact" data-agent-access-create><span class="btn__label">${t("ui.agentAccessCreate")}</span></button>
+      </div>
+    </div>
+    <div class="form-row">
+      <label data-settings-agent-access-list-label>${t("ui.agentAccessTokens")}</label>
+      <div class="agent-access-list" data-agent-access-list></div>
+    </div>
+    <div class="settings-section-title" data-settings-agent-access-snippet-title>${t("ui.agentAccessSnippet")}</div>
+    <p class="agent-access-hint" data-settings-agent-access-snippet-hint>${t("ui.agentAccessSnippetHint")}</p>
+    <pre class="agent-access-snippet" data-agent-access-snippet></pre>
+    <div class="settings-inline-actions">
+      <button type="button" class="btn btn--ghost btn--compact" data-copy-agent-snippet><span class="btn__label">${t("ui.agentAccessCopy")}</span></button>
+    </div>
     <div class="settings-section-title" data-settings-shortcuts-label>${t("ui.shortcuts")}</div>
     <div class="settings-shortcuts-list">
       ${shortcutRows}
@@ -6474,6 +6521,175 @@ function openSettingsModal() {
     }
   });
   renderBrowserExtensionStatus(form);
+  const agentAccessFallbackUrl = `${window.location.origin}/mcp`;
+  let agentAccessToken = "";
+  let agentAccessTokenId = "";
+  let agentAccessData = { mcpUrl: agentAccessFallbackUrl, tokens: [] };
+
+  const formatAgentDate = (value) => {
+    if (!value) return t("ui.agentAccessNeverUsed");
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return t("ui.agentAccessNeverUsed");
+    return parsed.toLocaleString(state.settings.language === "de" ? "de-DE" : "en-GB", {
+      dateStyle: "medium",
+      timeStyle: "short"
+    });
+  };
+
+  const buildAgentSnippet = (url, token) => {
+    const value = token || "<TOKEN>";
+    const json = JSON.stringify(
+      { mcpServers: { start: { url, headers: { Authorization: `Bearer ${value}` } } } },
+      null,
+      2
+    );
+    const command = `claude mcp add --transport http start ${url} --header "Authorization: Bearer ${value}"`;
+    return `${json}\n\n${command}`;
+  };
+
+  const copyAgentValue = async (text, button) => {
+    if (!text) return;
+    const label = button?.querySelector?.(".btn__label");
+    try {
+      await navigator.clipboard.writeText(text);
+      if (label) {
+        const previous = label.textContent;
+        label.textContent = t("ui.agentAccessCopied");
+        window.setTimeout(() => {
+          label.textContent = previous;
+        }, 1600);
+      }
+    } catch {
+      /* clipboard may be blocked on insecure origins */
+    }
+  };
+
+  const renderAgentAccess = () => {
+    const url = agentAccessData.mcpUrl || agentAccessFallbackUrl;
+    const urlCode = form.querySelector("[data-agent-access-url]");
+    if (urlCode) urlCode.textContent = url;
+    const tokenCode = form.querySelector("[data-agent-access-token]");
+    const tokenButton = form.querySelector("[data-copy-agent-token]");
+    if (tokenCode) {
+      tokenCode.textContent = agentAccessToken || t("ui.agentAccessTokenMissing");
+      tokenCode.classList.toggle("is-empty", !agentAccessToken);
+    }
+    if (tokenButton instanceof HTMLButtonElement) tokenButton.disabled = !agentAccessToken;
+    const list = form.querySelector("[data-agent-access-list]");
+    if (list) {
+      list.replaceChildren();
+      if (!agentAccessData.tokens.length) {
+        const empty = document.createElement("p");
+        empty.className = "agent-access-hint";
+        empty.textContent = t("ui.agentAccessNoTokens");
+        list.append(empty);
+      }
+      for (const entry of agentAccessData.tokens) {
+        const row = document.createElement("div");
+        row.className = "agent-access-entry";
+        const meta = document.createElement("div");
+        meta.className = "agent-access-entry__meta";
+        const name = document.createElement("strong");
+        name.textContent = entry.label;
+        const details = document.createElement("span");
+        details.textContent = `${entry.tokenPrefix || "…"} · ${t("ui.agentAccessCreated")} ${formatAgentDate(entry.createdAt)} · ${t("ui.agentAccessLastUsed")} ${entry.lastUsedAt ? formatAgentDate(entry.lastUsedAt) : t("ui.agentAccessNeverUsed")}`;
+        meta.append(name, details);
+        const revoke = document.createElement("button");
+        revoke.type = "button";
+        revoke.className = "btn btn--ghost btn--compact";
+        revoke.innerHTML = `<span class="btn__label">${t("ui.agentAccessRevoke")}</span>`;
+        revoke.addEventListener("click", () => void revokeAgentToken(entry));
+        row.append(meta, revoke);
+        list.append(row);
+      }
+    }
+    const snippet = form.querySelector("[data-agent-access-snippet]");
+    if (snippet) snippet.textContent = buildAgentSnippet(url, agentAccessToken);
+  };
+
+  const revokeAgentToken = async (entry) => {
+    let confirmed = false;
+    const body = document.createElement("p");
+    body.textContent = t("ui.agentAccessRevokeConfirm").replace("{label}", entry.label || "Agent");
+    await showModal({
+      title: t("ui.agentAccessRevoke"),
+      content: body,
+      saveLabel: t("ui.confirm"),
+      cancelLabel: t("ui.cancel"),
+      onSave: async () => {
+        confirmed = true;
+      }
+    });
+    if (!confirmed) return;
+    try {
+      await api.revokeAgentAccessToken(entry.id);
+      if (entry.id === agentAccessTokenId) {
+        agentAccessToken = "";
+        agentAccessTokenId = "";
+      }
+      await refreshAgentAccess();
+    } catch {
+      await showModal({
+        title: t("ui.agentAccess"),
+        content: Object.assign(document.createElement("p"), {
+          textContent: t("ui.agentAccessRevokeFailed")
+        }),
+        saveLabel: t("ui.close"),
+        showCancel: false,
+        onSave: async () => {}
+      });
+    }
+  };
+
+  const refreshAgentAccess = async () => {
+    try {
+      const data = await api.getAgentAccess();
+      agentAccessData = {
+        mcpUrl: data?.mcpUrl || agentAccessFallbackUrl,
+        tokens: Array.isArray(data?.tokens) ? data.tokens : []
+      };
+    } catch {
+      agentAccessData = { mcpUrl: agentAccessFallbackUrl, tokens: [] };
+    }
+    renderAgentAccess();
+  };
+
+  form.querySelector("[data-agent-access-create]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const input = form.querySelector("input[name='agentAccessLabel']");
+    button.disabled = true;
+    try {
+      const result = await api.createAgentAccessToken(String(input?.value || "").trim() || "Agent");
+      agentAccessToken = result?.token || "";
+      agentAccessTokenId = result?.id || "";
+      if (input) input.value = "";
+      await refreshAgentAccess();
+      if (agentAccessToken) showToast({ description: t("ui.agentAccessTokenCreated") });
+    } catch {
+      await showModal({
+        title: t("ui.agentAccess"),
+        content: Object.assign(document.createElement("p"), {
+          textContent: t("ui.agentAccessCreateFailed")
+        }),
+        saveLabel: t("ui.close"),
+        showCancel: false,
+        onSave: async () => {}
+      });
+    } finally {
+      button.disabled = false;
+    }
+  });
+  form.querySelector("[data-copy-agent-url]")?.addEventListener("click", (event) => {
+    void copyAgentValue(agentAccessData.mcpUrl || agentAccessFallbackUrl, event.currentTarget);
+  });
+  form.querySelector("[data-copy-agent-token]")?.addEventListener("click", (event) => {
+    void copyAgentValue(agentAccessToken, event.currentTarget);
+  });
+  form.querySelector("[data-copy-agent-snippet]")?.addEventListener("click", (event) => {
+    const snippet = form.querySelector("[data-agent-access-snippet]");
+    void copyAgentValue(snippet?.textContent || "", event.currentTarget);
+  });
+  void refreshAgentAccess();
   let persistTimer = null;
   let persistChain = Promise.resolve();
   const scheduleSettingsPersist = (delayMs = 250) => {

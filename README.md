@@ -47,6 +47,9 @@ Just FastAPI + Vanilla JS.
 - Adjustable category accent strength
 - Adjustable element sizes
 - Mobile optimized
+- MCP server for AI agents
+- Named API tokens with one-time reveal
+- Agent access panel with copy buttons and ready-made client config
 
 ---
 
@@ -68,7 +71,7 @@ Everything runs locally, directly and extremely fast.
 ## Architecture
 
 ```text
-Browser / Browser Extension
+Browser / Browser Extension / AI Agent (MCP)
    ↓
 FastAPI Backend
    ↓
@@ -109,6 +112,26 @@ Browser
 Browser changes to already imported bookmarks are not synced back into `start`.
 
 There is no GitHub/XBEL server sync.
+
+### Agent Access (MCP)
+
+Start runs a Model Context Protocol server on the same FastAPI process at `/mcp`.
+Create a named token in **Settings → Agent access**, copy the address and the token,
+and paste the ready-made client configuration into an MCP-capable agent.
+
+The token acts with the same rights as the person using the dashboard: it can read,
+create, change and delete categories and bookmarks, and change settings. Token
+management itself is UI-only; an agent cannot create new tokens or read token hashes.
+Every write creates a backup first, and destructive tools require `confirm=true`.
+
+```text
+AI Agent
+  → POST /mcp (Bearer token)
+  → FastAPI (JSON-RPC 2.0)
+  → app/data/config.json
+```
+
+See [docs/mcp-api.md](docs/mcp-api.md) for the protocol, the tools and security notes.
 ---
 
 ## Installation
@@ -142,7 +165,8 @@ app/
 │   ├── themes/
 │   ├── languages/
 │   └── assets/
-└── app.py
+├── app.py
+└── mcp.py
 ```
 
 ---
@@ -173,6 +197,7 @@ app/
 - Adjustable element sizes
 - Restart application directly from the UI
 - Browser Extension API token management
+- Agent access with named MCP tokens, copy buttons and client configuration
 
 ### Browser Extension
 
@@ -181,6 +206,18 @@ Bearer-token API. Duplicate detection uses browser import history plus normalize
 matching, so the same page from Edge and Firefox becomes one `start` bookmark.
 
 See [docs/browser-extension-api.md](docs/browser-extension-api.md).
+
+### Agent Access (MCP)
+
+The MCP server speaks JSON-RPC 2.0 over HTTP POST at `/mcp`, authenticated with a
+bearer token. Tokens are stored as SHA-256 hashes in `settings.json`; the plaintext
+is shown exactly once, right after creation. Each token has a label and its own
+revoke button, so an agent on a laptop can be cut off without touching the token
+used elsewhere.
+
+The agent sees the same data as the dashboard and works with the same rights. It
+can link a new self-hosted service in one call (`add_service`), including category,
+page metadata and a cached favicon. See [docs/mcp-api.md](docs/mcp-api.md).
 
 ---
 

@@ -13,6 +13,9 @@
     "apiTokenPrefix": "",
     "createdAt": null
   },
+  "agentAccess": {
+    "tokens": []
+  },
   "activeNavId": "all",
   "navViewModes": {},
   "navSortSettings": {},

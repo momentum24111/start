@@ -10,7 +10,7 @@ import shutil
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urljoin, urlparse, urlunparse
@@ -37,6 +37,13 @@ if _browser_extension_spec is None or _browser_extension_spec.loader is None:
     raise RuntimeError("browser_extension module not found")
 browser_extension = importlib.util.module_from_spec(_browser_extension_spec)
 _browser_extension_spec.loader.exec_module(browser_extension)
+
+_mcp_spec = importlib.util.spec_from_file_location("mcp_server", APP_DIR / "mcp.py")
+if _mcp_spec is None or _mcp_spec.loader is None:
+    raise RuntimeError("mcp module not found")
+mcp_server = importlib.util.module_from_spec(_mcp_spec)
+sys.modules[_mcp_spec.name] = mcp_server
+_mcp_spec.loader.exec_module(mcp_server)
 
 logger = logging.getLogger("start")
 
@@ -1463,7 +1470,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Start", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Start", version="2.1.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
@@ -1522,6 +1529,7 @@ def _sanitize_settings_for_client(settings: dict) -> dict:
     sanitized = dict(settings) if isinstance(settings, dict) else {}
     sanitized.pop("browserSync", None)
     sanitized["browserExtension"] = browser_extension.public_browser_extension_settings(sanitized)
+    sanitized["agentAccess"] = mcp_server.public_agent_access_settings(sanitized.get("agentAccess"))
     return sanitized
 
 
@@ -1532,6 +1540,8 @@ def get_settings() -> dict:
         settings = {}
     if "browserExtension" not in settings:
         settings["browserExtension"] = browser_extension.default_browser_extension_settings()
+    if "agentAccess" not in settings:
+        settings["agentAccess"] = mcp_server.default_agent_access_settings()
     return _sanitize_settings_for_client(settings)
 
 
@@ -1548,6 +1558,9 @@ def put_settings(payload: dict) -> dict:
         existing,
         payload.get("browserExtension"),
     )
+    # Agent tokens are managed only through the dedicated endpoints. A settings
+    # save must never overwrite or drop the stored hashes.
+    merged["agentAccess"] = mcp_server.normalize_agent_access_settings(existing.get("agentAccess"))
     encoded = json.dumps(merged, ensure_ascii=False, sort_keys=True).encode("utf-8")
     RUNTIME_STATE["last_settings_put_summary"] = {
         "at": _timestamp_now(),
@@ -1748,9 +1761,48 @@ def get_browser_extension_token_status() -> dict:
     return browser_extension.get_token_status()
 
 
-@app.post("/api/favicon")
-async def post_favicon(payload: FaviconRequest) -> dict:
-    candidates = await resolve_favicon_candidates(payload.url)
+class _StartStore:
+    """Adapter between the MCP module and the app's JSON persistence."""
+
+    def lock(self):
+        return browser_extension.config_lock()
+
+    def load_config(self) -> dict:
+        return migrate_config(load_json(CONFIG_FILE, context="mcp:load_config"))
+
+    def save_config(self, config: dict) -> dict:
+        with browser_extension.config_lock():
+            old_config = migrate_config(load_json(CONFIG_FILE, context="mcp:save_config:before"))
+            normalized = migrate_config(config)
+            create_backup(CONFIG_FILE)
+            save_json(CONFIG_FILE, normalized, context="mcp:save_config")
+            browser_extension.on_config_saved(old_config, normalized)
+        return normalized
+
+    def load_settings(self) -> dict:
+        settings = load_json(SETTINGS_FILE, context="mcp:load_settings")
+        if not isinstance(settings, dict):
+            settings = {}
+        if "agentAccess" not in settings:
+            settings["agentAccess"] = mcp_server.default_agent_access_settings()
+        return settings
+
+    def save_settings(self, settings: dict) -> None:
+        normalized = dict(settings)
+        normalized["agentAccess"] = mcp_server.normalize_agent_access_settings(
+            normalized.get("agentAccess")
+        )
+        create_backup(SETTINGS_FILE)
+        save_json(SETTINGS_FILE, normalized, context="mcp:save_settings")
+
+
+def _mcp_timestamp() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+async def cache_favicon_for_url(raw_url: str) -> dict:
+    """Download and cache the best favicon for a URL. Shared by UI and MCP."""
+    candidates = await resolve_favicon_candidates(raw_url)
     last_error: Exception | None = None
 
     async with httpx.AsyncClient(follow_redirects=True, timeout=6.0) as client:
@@ -1800,6 +1852,23 @@ async def post_favicon(payload: FaviconRequest) -> dict:
     if last_error is not None:
         raise HTTPException(status_code=400, detail=f"Favicon download failed: {last_error}") from last_error
     raise HTTPException(status_code=400, detail="Favicon download failed")
+
+
+@app.post("/api/favicon")
+async def post_favicon(payload: FaviconRequest) -> dict:
+    return await cache_favicon_for_url(payload.url)
+
+
+mcp_server.install(
+    app,
+    mcp_server.Deps(
+        store=_StartStore(),
+        normalize_url=normalize_page_url,
+        metadata=collect_bookmark_metadata,
+        favicon=cache_favicon_for_url,
+        now=_mcp_timestamp,
+    ),
+)
 
 
 @app.exception_handler(RuntimeError)
