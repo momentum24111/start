@@ -1474,6 +1474,21 @@ app = FastAPI(title="Start", version="2.1.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+@app.middleware("http")
+async def add_no_cache_headers(request, call_next):
+    """Force revalidation of the shell and static assets after a deploy.
+
+    StaticFiles sends ETag/Last-Modified but no Cache-Control, so browsers may
+    keep an old app.js for hours after an update. The app is small; a conditional
+    request per asset is cheap.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/") or path in {"/", "/index.html"}:
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 def config_needs_save(raw: object, migrated: dict) -> bool:
     if not isinstance(raw, dict):
         return True
