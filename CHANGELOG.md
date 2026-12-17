@@ -6,6 +6,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Deploy keeps the shared data directory as a single symlink. Previously each release
+  linked `config.json` and `settings.json` individually; the app writes atomically
+  (temp file plus `rename`), which replaces a file symlink with a real file. Releases
+  then drifted apart and a deploy could serve older data.
+
 ## [2.1.0] - 2026-12-04
 
 ### Added
