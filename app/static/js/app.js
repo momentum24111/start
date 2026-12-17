@@ -5143,6 +5143,7 @@ function refreshSettingsModalTexts(form) {
   form.querySelector("[data-settings-browser-extension-status-label]")?.replaceChildren(t("ui.browserExtensionStatus"));
   form.querySelector("[data-settings-browser-extension-token-label]")?.replaceChildren(t("ui.browserExtensionToken"));
   form.querySelector("[data-settings-browser-extension-actions-label]")?.replaceChildren(t("ui.actions"));
+  form.querySelector("[data-settings-browser-extension-docs-label]")?.replaceChildren(t("ui.browserExtensionDocs"));
   form.querySelector("[data-browser-extension-generate] .btn__label")?.replaceChildren(
     state.settings.browserExtension?.configured
       ? t("ui.browserExtensionRegenerateToken")
@@ -6401,6 +6402,12 @@ function openSettingsModal() {
       <div class="settings-inline-actions">
         <button type="button" class="btn btn--ghost" data-browser-extension-generate><span class="btn__label">${browserExtension.configured ? t("ui.browserExtensionRegenerateToken") : t("ui.browserExtensionGenerateToken")}</span></button>
         <button type="button" class="btn btn--ghost" data-browser-extension-revoke ${browserExtension.configured ? "" : "disabled"}><span class="btn__label">${t("ui.browserExtensionRevokeToken")}</span></button>
+      </div>
+    </div>
+    <div class="form-row">
+      <label data-settings-browser-extension-docs-label>${t("ui.browserExtensionDocs")}</label>
+      <div class="settings-inline-actions">
+        <a class="btn btn--ghost btn--compact" href="https://github.com/momentum24111/start-browser-extension" target="_blank" rel="noopener"><span class="btn__label">start-browser-extension</span></a>
       </div>
     </div>
     <div class="settings-section-title" data-settings-agent-access-title>${t("ui.agentAccess")}</div>

@@ -130,6 +130,7 @@
     "browserExtensionGenerateToken": "Generate token",
     "browserExtensionRegenerateToken": "Regenerate token",
     "browserExtensionRevokeToken": "Disable token",
+    "browserExtensionDocs": "Extension & docs",
     "browserExtensionTokenCreatedTitle": "API token created",
     "browserExtensionTokenCreatedHint": "This token is shown in full only once. Save it in the browser extension now.",
     "browserExtensionTokenCopy": "Copy token",

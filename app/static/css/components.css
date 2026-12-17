@@ -1668,6 +1668,7 @@ body:not(.sidebar-mobile) .sidebar:not(.is-open) .sidebar-category-menu__trigger
 .btn.is-active { background: var(--control-active-bg); color: var(--control-active-fg); }
 .btn__icon { display: inline-flex; width: 18px; height: 18px; }
 .btn__label { line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
+a.btn { text-decoration: none; }
 
 main {
   flex: 1 1 auto;

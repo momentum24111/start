@@ -130,6 +130,7 @@
     "browserExtensionGenerateToken": "Token erzeugen",
     "browserExtensionRegenerateToken": "Token neu erzeugen",
     "browserExtensionRevokeToken": "Token deaktivieren",
+    "browserExtensionDocs": "Erweiterung & Anleitung",
     "browserExtensionTokenCreatedTitle": "API Token erzeugt",
     "browserExtensionTokenCreatedHint": "Dieser Token wird nur einmal vollständig angezeigt. Speichere ihn jetzt in der Browser Extension.",
     "browserExtensionTokenCopy": "Token kopieren",
