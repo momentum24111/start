@@ -113,6 +113,10 @@ Browser changes to already imported bookmarks are not synced back into `start`.
 
 There is no GitHub/XBEL server sync.
 
+The extension is its own repository:
+**[momentum24111/start-browser-extension](https://github.com/momentum24111/start-browser-extension)**
+— Manifest V3 for Edge, Chrome and Firefox, with screenshots, store texts and the privacy policy.
+
 ### Agent Access (MCP)
 
 Start runs a Model Context Protocol server on the same FastAPI process at `/mcp`.
@@ -206,6 +210,8 @@ Bearer-token API. Duplicate detection uses browser import history plus normalize
 matching, so the same page from Edge and Firefox becomes one `start` bookmark.
 
 See [docs/browser-extension-api.md](docs/browser-extension-api.md).
+The extension itself lives in
+[momentum24111/start-browser-extension](https://github.com/momentum24111/start-browser-extension).
 
 ### Agent Access (MCP)
 
