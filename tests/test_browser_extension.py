@@ -416,19 +416,116 @@ def test_metadata_failure_keeps_bookmark(client, monkeypatch):
     assert bookmark["title"] == "Keep Me"
 
 
-def test_token_rotation_invalidates_old(client):
+def _create_token(client: TestClient, label: str) -> dict:
+    response = client.post("/api/settings/browser-extension/tokens", json={"label": label})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["token"].startswith("stbe_")
+    return body
+
+
+def test_multiple_named_tokens_stay_valid(client):
     test_client, _ = client
-    old_token = _generate_token(test_client)
-    new_token = _generate_token(test_client)
-    assert old_token != new_token
+    desktop = _create_token(test_client, "Desktop")
+    phone = _create_token(test_client, "Handy")
+    assert desktop["token"] != phone["token"]
+    assert desktop["label"] == "Desktop"
+    assert phone["label"] == "Handy"
+
+    for entry in (desktop, phone):
+        response = test_client.get(
+            "/api/browser-extension/status", headers=_auth_headers(entry["token"])
+        )
+        assert response.status_code == 200
+
+    listed = test_client.get("/api/settings/browser-extension/tokens").json()
+    labels = {token["label"] for token in listed["tokens"]}
+    assert labels == {"Desktop", "Handy"}
+    assert "tokenHash" not in listed["tokens"][0]
+
+
+def test_revoke_single_token_keeps_the_other(client):
+    test_client, _ = client
+    desktop = _create_token(test_client, "Desktop")
+    phone = _create_token(test_client, "Handy")
+
+    revoked = test_client.post(
+        f"/api/settings/browser-extension/tokens/{phone['id']}/revoke", json={}
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["revoked"] == phone["id"]
+
     assert (
-        test_client.get("/api/browser-extension/status", headers=_auth_headers(old_token)).status_code
+        test_client.get(
+            "/api/browser-extension/status", headers=_auth_headers(phone["token"])
+        ).status_code
         == 401
     )
     assert (
-        test_client.get("/api/browser-extension/status", headers=_auth_headers(new_token)).status_code
+        test_client.get(
+            "/api/browser-extension/status", headers=_auth_headers(desktop["token"])
+        ).status_code
         == 200
     )
+    listed = test_client.get("/api/settings/browser-extension/tokens").json()
+    assert [token["label"] for token in listed["tokens"]] == ["Desktop"]
+
+
+def test_revoke_unknown_token_returns_404(client):
+    test_client, _ = client
+    _create_token(test_client, "Desktop")
+    response = test_client.post(
+        "/api/settings/browser-extension/tokens/doesnotexist/revoke", json={}
+    )
+    assert response.status_code == 404
+
+
+def test_legacy_single_token_settings_keeps_working(client):
+    test_client, data_dir = client
+    token = _generate_token(test_client)
+    # Rewrite settings.json into the pre multi-token shape.
+    settings = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    extension = start_app.browser_extension.normalize_browser_extension_settings(
+        settings["browserExtension"]
+    )
+    stored = extension["tokens"][0]
+    settings["browserExtension"] = {
+        "apiTokenHash": stored["tokenHash"],
+        "apiTokenPrefix": stored["tokenPrefix"],
+        "createdAt": stored["createdAt"],
+    }
+    (data_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+
+    assert (
+        test_client.get("/api/browser-extension/status", headers=_auth_headers(token)).status_code
+        == 200
+    )
+    listed = test_client.get("/api/settings/browser-extension/tokens").json()
+    assert len(listed["tokens"]) == 1
+    assert listed["tokens"][0]["id"].startswith("legacy-")
+
+
+def test_settings_save_does_not_drop_tokens(client):
+    test_client, _ = client
+    desktop = _create_token(test_client, "Desktop")
+    settings = test_client.get("/api/settings").json()
+    settings["theme"] = "light"
+    assert test_client.put("/api/settings", json=settings).status_code == 200
+    assert (
+        test_client.get(
+            "/api/browser-extension/status", headers=_auth_headers(desktop["token"])
+        ).status_code
+        == 200
+    )
+
+
+def test_created_token_records_last_used(client):
+    test_client, _ = client
+    desktop = _create_token(test_client, "Desktop")
+    assert desktop["createdAt"]
+    test_client.get("/api/browser-extension/status", headers=_auth_headers(desktop["token"]))
+    listed = test_client.get("/api/settings/browser-extension/tokens").json()
+    assert listed["tokens"][0]["lastUsedAt"]
 
 
 def test_token_not_logged(client, caplog):

@@ -3578,6 +3578,22 @@ textarea {
     align-items: center;
   }
   .form-row { grid-template-columns: 1fr; gap: 0.3rem; }
+  /* Label above the control: `.settings-form .form-row` is more specific than
+     the `.form-row` rule above, so it has to be reset explicitly. */
+  .settings-form .form-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.35rem;
+    align-items: stretch;
+  }
+  .settings-form .form-row > :not(label) {
+    width: 100%;
+    min-width: 0;
+  }
+  .settings-form .settings-inline-actions > .btn {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+  }
   .bookmark-metadata-section {
     grid-template-columns: 1fr;
   }
@@ -5031,5 +5047,70 @@ body.bookmark-drag-active--multi .sidebar-link.is-drop-target--multi {
 
   .agent-access-row > .btn {
     width: 100%;
+  }
+}
+
+/* --- Settings: label above control, named token lists -------------------- */
+
+.settings-value {
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.settings-form .form-row > input {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-token-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.settings-token-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--browser-extension-token-border);
+  border-radius: var(--browser-extension-token-radius);
+  background: var(--browser-extension-token-bg);
+}
+
+.settings-token-entry__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.settings-token-entry__meta span {
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.settings-token-entry__actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+@media (max-width: 650px) {
+  .settings-token-entry {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings-token-entry__actions > .btn {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
   }
 }

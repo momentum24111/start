@@ -35,6 +35,11 @@ PROCESSED_HISTORY_STATUSES = frozenset(
 MAX_BATCH_SIZE = 5000
 TOKEN_PREFIX = "stbe_"
 TOKEN_BYTES = 32
+TOKEN_LABEL_MAX = 80
+DEFAULT_TOKEN_LABEL = "Browser"
+# `lastUsedAt` is refreshed at most this often so a busy extension sync does
+# not rewrite settings.json (and its backup) on every request.
+TOKEN_TOUCH_INTERVAL_SECONDS = 900
 METADATA_WORKERS = 3
 
 # XBEL/GitHub browser sync was removed. Leftover local `browser_sync.json` files
@@ -123,48 +128,86 @@ def import_key(installation_id: str, browser_bookmark_id: str) -> str:
 
 
 def default_browser_extension_settings() -> dict:
+    return {"tokens": []}
+
+
+def _extension_fragment(settings: object) -> object:
+    """Accept either the full settings document or the `browserExtension` block."""
+    if isinstance(settings, dict) and "browserExtension" in settings:
+        return settings.get("browserExtension")
+    return settings
+
+
+def _clean_label(value: object) -> str:
+    label = " ".join(str(value or "").split())[:TOKEN_LABEL_MAX]
+    return label or DEFAULT_TOKEN_LABEL
+
+
+def _normalize_token_record(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    token_hash = str(raw.get("tokenHash") or "").strip()
+    if not token_hash:
+        return None
+    token_id = str(raw.get("id") or "").strip() or f"token-{token_hash.rsplit(':', 1)[-1][:8]}"
+    created_at = raw.get("createdAt")
+    last_used_at = raw.get("lastUsedAt")
     return {
-        "apiTokenHash": "",
-        "apiTokenPrefix": "",
-        "createdAt": None,
+        "id": token_id,
+        "label": _clean_label(raw.get("label")),
+        "tokenHash": token_hash,
+        "tokenPrefix": str(raw.get("tokenPrefix") or "").strip(),
+        "createdAt": str(created_at).strip() or None if created_at is not None else None,
+        "lastUsedAt": str(last_used_at).strip() or None if last_used_at is not None else None,
     }
 
 
 def normalize_browser_extension_settings(raw: object | None) -> dict:
     source = raw if isinstance(raw, dict) else {}
-    defaults = default_browser_extension_settings()
-    created_at = source.get("createdAt")
-    if created_at is not None:
-        created_at = str(created_at).strip() or None
-    return {
-        "apiTokenHash": str(source.get("apiTokenHash") or "").strip(),
-        "apiTokenPrefix": str(source.get("apiTokenPrefix") or "").strip(),
-        "createdAt": created_at,
-    }
+    tokens: list[dict] = []
+    seen: set[str] = set()
+    raw_tokens = source.get("tokens")
+    if isinstance(raw_tokens, list):
+        for entry in raw_tokens:
+            record = _normalize_token_record(entry)
+            if record is None or record["id"] in seen:
+                continue
+            seen.add(record["id"])
+            tokens.append(record)
+    # Migration: a single-token install (pre multi-token) keeps working as-is.
+    legacy_hash = str(source.get("apiTokenHash") or "").strip()
+    if not tokens and legacy_hash:
+        tokens.append(
+            {
+                "id": f"legacy-{legacy_hash.rsplit(':', 1)[-1][:8]}",
+                "label": DEFAULT_TOKEN_LABEL,
+                "tokenHash": legacy_hash,
+                "tokenPrefix": str(source.get("apiTokenPrefix") or "").strip(),
+                "createdAt": source.get("createdAt") or None,
+                "lastUsedAt": None,
+            }
+        )
+    return {"tokens": tokens}
 
 
 def public_browser_extension_settings(settings: dict | None) -> dict:
-    normalized = normalize_browser_extension_settings(
-        (settings or {}).get("browserExtension") if isinstance(settings, dict) else settings
-    )
-    configured = bool(normalized["apiTokenHash"])
-    return {
-        "configured": configured,
-        "apiTokenPrefix": normalized["apiTokenPrefix"] if configured else "",
-        "createdAt": normalized["createdAt"] if configured else None,
-    }
+    normalized = normalize_browser_extension_settings(_extension_fragment(settings))
+    tokens = [
+        {
+            "id": token["id"],
+            "label": token["label"],
+            "tokenPrefix": token["tokenPrefix"],
+            "createdAt": token["createdAt"],
+            "lastUsedAt": token["lastUsedAt"],
+        }
+        for token in normalized["tokens"]
+    ]
+    return {"configured": bool(tokens), "tokens": tokens}
 
 
 def merge_browser_extension_settings(existing: dict | None, incoming: dict | None) -> dict:
-    """Preserve token hash when the client sends the public settings shape."""
-    current = normalize_browser_extension_settings(
-        (existing or {}).get("browserExtension") if isinstance(existing, dict) else existing
-    )
-    payload = incoming if isinstance(incoming, dict) else {}
-    if "apiTokenHash" in payload and str(payload.get("apiTokenHash") or "").strip():
-        return normalize_browser_extension_settings(payload)
-    # Keep secret fields; allow clearing only via dedicated revoke endpoint.
-    return current
+    """Token hashes only exist server-side: a settings save must never drop them."""
+    return normalize_browser_extension_settings(_extension_fragment(existing))
 
 
 def hash_api_token(token: str) -> str:
@@ -172,29 +215,69 @@ def hash_api_token(token: str) -> str:
     return f"sha256:{digest}"
 
 
-def generate_api_token() -> tuple[str, dict]:
-    """Return (plaintext_token, settings_fragment). Plaintext is shown once."""
+def generate_api_token(label: str = "") -> tuple[str, dict]:
+    """Return (plaintext_token, token_record). Plaintext is shown once."""
     token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(TOKEN_BYTES)}"
-    prefix = f"{token[:12]}…"
-    fragment = {
-        "apiTokenHash": hash_api_token(token),
-        "apiTokenPrefix": prefix,
+    record = {
+        "id": secrets.token_hex(4),
+        "label": _clean_label(label),
+        "tokenHash": hash_api_token(token),
+        "tokenPrefix": f"{token[:12]}…",
         "createdAt": _timestamp_now(),
+        "lastUsedAt": None,
     }
-    return token, fragment
+    return token, record
+
+
+def authenticate_api_token(provided: str | None, settings: dict | None) -> str | None:
+    """Return the id of the matching token, or None when no token matches."""
+    if not provided:
+        return None
+    normalized = normalize_browser_extension_settings(_extension_fragment(settings))
+    if not normalized["tokens"]:
+        return None
+    candidate = hash_api_token(provided.strip())
+    matched_id: str | None = None
+    for record in normalized["tokens"]:
+        # Compare every entry: no early exit on the first match.
+        if secrets.compare_digest(candidate, record["tokenHash"]):
+            matched_id = record["id"]
+    return matched_id
 
 
 def verify_api_token(provided: str | None, settings: dict | None) -> bool:
-    if not provided:
-        return False
-    normalized = normalize_browser_extension_settings(
-        (settings or {}).get("browserExtension") if isinstance(settings, dict) else settings
-    )
-    expected = normalized.get("apiTokenHash") or ""
-    if not expected:
-        return False
-    candidate = hash_api_token(provided.strip())
-    return secrets.compare_digest(candidate, expected)
+    return authenticate_api_token(provided, settings) is not None
+
+
+def touch_token_usage(token_id: str) -> None:
+    """Record when a token was last used (throttled to keep writes low)."""
+    if not token_id:
+        return
+    with config_lock():
+        settings = _load_settings()
+        normalized = normalize_browser_extension_settings(settings.get("browserExtension"))
+        changed = False
+        for record in normalized["tokens"]:
+            if record["id"] != token_id:
+                continue
+            last_used = record.get("lastUsedAt")
+            if last_used:
+                try:
+                    age = datetime.now(timezone.utc).timestamp() - _parse_iso_timestamp(last_used)
+                except ValueError:
+                    age = TOKEN_TOUCH_INTERVAL_SECONDS
+                if age < TOKEN_TOUCH_INTERVAL_SECONDS:
+                    return
+            record["lastUsedAt"] = _timestamp_now()
+            changed = True
+        if not changed:
+            return
+        settings["browserExtension"] = normalized
+        _save_settings(settings)
+
+
+def _parse_iso_timestamp(value: str) -> float:
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
 
 
 def load_state() -> dict:
@@ -717,27 +800,50 @@ def on_config_saved(old_config: dict, new_config: dict) -> None:
         handle_config_deletions(old_config, new_config)
 
 
-def rotate_api_token() -> dict:
-    token, fragment = generate_api_token()
+def create_api_token(label: str = "") -> dict:
+    """Add another named token. Existing tokens keep working."""
+    token, record = generate_api_token(label)
     with config_lock():
         settings = _load_settings()
-        settings["browserExtension"] = fragment
+        extension = normalize_browser_extension_settings(settings.get("browserExtension"))
+        extension["tokens"].append(record)
+        settings["browserExtension"] = extension
         _save_settings(settings)
-    logger.info("Browser extension API token rotated")
+    logger.info("Browser extension API token created (label=%s)", record["label"])
     return {
+        "ok": True,
+        "id": record["id"],
+        "label": record["label"],
         "token": token,
-        "prefix": fragment["apiTokenPrefix"],
-        "createdAt": fragment["createdAt"],
+        "tokenPrefix": record["tokenPrefix"],
+        "createdAt": record["createdAt"],
+        "configured": True,
     }
 
 
-def revoke_api_token() -> dict:
+def revoke_api_token(token_id: str | None = None) -> dict:
+    """Revoke one token by id; without an id every token is revoked."""
     with config_lock():
         settings = _load_settings()
-        settings["browserExtension"] = default_browser_extension_settings()
+        extension = normalize_browser_extension_settings(settings.get("browserExtension"))
+        tokens = extension["tokens"]
+        if token_id:
+            remaining = [record for record in tokens if record["id"] != token_id]
+            found = len(remaining) != len(tokens)
+            if not found:
+                return {"ok": False, "configured": bool(tokens), "revoked": None}
+            extension["tokens"] = remaining
+        else:
+            extension = default_browser_extension_settings()
+        settings["browserExtension"] = extension
         _save_settings(settings)
-    logger.info("Browser extension API token revoked")
-    return {"ok": True, "configured": False}
+    logger.info("Browser extension API token revoked (id=%s)", token_id or "all")
+    return {
+        "ok": True,
+        "configured": bool(extension["tokens"]),
+        "revoked": token_id or "all",
+        "tokens": public_browser_extension_settings(extension)["tokens"],
+    }
 
 
 def get_token_status() -> dict:

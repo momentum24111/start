@@ -1470,7 +1470,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Start", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="Start", version="2.2.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
@@ -1650,8 +1650,10 @@ def require_browser_extension_auth(
 ) -> None:
     token = browser_extension.extract_bearer_token(authorization)
     settings = load_json(SETTINGS_FILE, context="browser_extension:auth")
-    if not browser_extension.verify_api_token(token, settings):
+    token_id = browser_extension.authenticate_api_token(token, settings)
+    if token_id is None:
         raise HTTPException(status_code=401, detail="Unauthorized")
+    browser_extension.touch_token_usage(token_id)
 
 
 @app.get("/api/browser-extension/status", response_model=BrowserExtensionStatusResponse)
@@ -1753,21 +1755,48 @@ def post_browser_extension_bookmark_direct(
     )
 
 
+class BrowserExtensionTokenRequest(BaseModel):
+    label: str = Field(default=browser_extension.DEFAULT_TOKEN_LABEL, max_length=browser_extension.TOKEN_LABEL_MAX)
+
+
+@app.get("/api/settings/browser-extension/tokens")
+def get_browser_extension_tokens() -> dict:
+    """UI endpoint: named tokens (hashes stay server-side)."""
+    return browser_extension.get_token_status()
+
+
+@app.post("/api/settings/browser-extension/tokens")
+def post_browser_extension_token(payload: BrowserExtensionTokenRequest) -> dict:
+    """UI endpoint (behind reverse-proxy auth). Returns plaintext token once."""
+    return browser_extension.create_api_token(payload.label)
+
+
+@app.post("/api/settings/browser-extension/tokens/{token_id}/revoke")
+def post_revoke_browser_extension_token(token_id: str):
+    result = browser_extension.revoke_api_token(token_id)
+    if not result.get("ok"):
+        return JSONResponse({"ok": False, "detail": "Token not found"}, status_code=404)
+    return result
+
+
+# Legacy single-token endpoints: they keep working for older clients but no
+# longer clobber other tokens.
 @app.post("/api/settings/browser-extension/generate-token")
 def post_generate_browser_extension_token() -> dict:
-    """UI endpoint (behind reverse-proxy auth). Returns plaintext token once."""
-    result = browser_extension.rotate_api_token()
+    result = browser_extension.create_api_token(browser_extension.DEFAULT_TOKEN_LABEL)
     return {
         "ok": True,
+        "id": result["id"],
+        "label": result["label"],
         "token": result["token"],
-        "prefix": result["prefix"],
+        "prefix": result["tokenPrefix"],
         "createdAt": result["createdAt"],
         "configured": True,
     }
 
 
 @app.post("/api/settings/browser-extension/revoke-token")
-def post_revoke_browser_extension_token() -> dict:
+def post_revoke_all_browser_extension_tokens() -> dict:
     return browser_extension.revoke_api_token()
 
 

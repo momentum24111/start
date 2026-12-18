@@ -27,16 +27,25 @@ processed bookmark are ignored.
 Authorization: Bearer <API_TOKEN>
 ```
 
-- Configure the token in `start`: Settings → Browser Extension → Generate token
+- Configure tokens in `start`: Settings → Browser Extension → name + Generate token
 - The plaintext token is shown **once**
-- `start` stores only a SHA-256 hash in `settings.json` (`browserExtension.apiTokenHash`)
-- Token rotation invalidates the previous token
+- Any number of named tokens can exist at the same time, e.g. one per device
+  (`Desktop`, `Handy`). Generating a token never invalidates the others
+- `start` stores only SHA-256 hashes in `settings.json`
+  (`browserExtension.tokens[]` with `id`, `label`, `tokenHash`, `tokenPrefix`,
+  `createdAt`, `lastUsedAt`); a pre-multi-token `apiTokenHash` is migrated on read
+- Revoking one token invalidates only that token
 
 UI token admin endpoints (intended to stay behind Authelia / reverse-proxy auth):
 
-- `POST /api/settings/browser-extension/generate-token`
-- `POST /api/settings/browser-extension/revoke-token`
-- `GET /api/settings/browser-extension/status`
+- `GET /api/settings/browser-extension/tokens` – `{configured, tokens[]}` (labels and
+  prefixes only)
+- `POST /api/settings/browser-extension/tokens` – body `{"label": "Handy"}`, returns the
+  plaintext token once
+- `POST /api/settings/browser-extension/tokens/{id}/revoke` – revokes a single token
+- Legacy: `POST /api/settings/browser-extension/generate-token` (adds a token labelled
+  `Browser`), `POST /api/settings/browser-extension/revoke-token` (revokes all),
+  `GET /api/settings/browser-extension/status` (same shape as `/tokens`)
 
 ## Endpoints
 

@@ -20,11 +20,19 @@ export const api = {
   fetchBookmarkMetadata: (url, { signal } = {}) =>
     request("/api/bookmark-metadata", { method: "POST", headers, body: JSON.stringify({ url }), signal }),
   restartApp: () => request("/api/restart", { method: "POST", headers, body: "{}" }),
-  getBrowserExtensionTokenStatus: () => request("/api/settings/browser-extension/status"),
-  generateBrowserExtensionToken: () =>
-    request("/api/settings/browser-extension/generate-token", { method: "POST", headers, body: "{}" }),
-  revokeBrowserExtensionToken: () =>
-    request("/api/settings/browser-extension/revoke-token", { method: "POST", headers, body: "{}" }),
+  getBrowserExtensionTokens: () => request("/api/settings/browser-extension/tokens"),
+  createBrowserExtensionToken: (label) =>
+    request("/api/settings/browser-extension/tokens", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ label })
+    }),
+  revokeBrowserExtensionToken: (id) =>
+    request(`/api/settings/browser-extension/tokens/${encodeURIComponent(id)}/revoke`, {
+      method: "POST",
+      headers,
+      body: "{}"
+    }),
   getAgentAccess: () => request("/api/settings/agent-access"),
   createAgentAccessToken: (label) =>
     request("/api/settings/agent-access/tokens", {

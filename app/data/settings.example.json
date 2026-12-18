@@ -9,9 +9,7 @@
     "openSettings": ""
   },
   "browserExtension": {
-    "apiTokenHash": "",
-    "apiTokenPrefix": "",
-    "createdAt": null
+    "tokens": []
   },
   "agentAccess": {
     "tokens": []

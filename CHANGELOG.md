@@ -4,7 +4,16 @@ All notable changes to Start are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-18
+
+### Added
+
+- Multiple named browser-extension tokens. Each device (desktop, phone, ...) gets its own
+  token with a label, prefix, creation time, last-used time and individual revoke.
+  Creating a token no longer invalidates existing ones; an existing single token is
+  migrated automatically.
+- Settings rows stack on small screens: the label sits above the control and the control
+  spans the full width. Token action buttons share a row instead of stacking.
 
 ### Fixed
 
