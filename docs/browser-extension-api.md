@@ -43,6 +43,8 @@ UI token admin endpoints (intended to stay behind Authelia / reverse-proxy auth)
 - `POST /api/settings/browser-extension/tokens` – body `{"label": "Handy"}`, returns the
   plaintext token once
 - `POST /api/settings/browser-extension/tokens/{id}/revoke` – revokes a single token
+- `POST /api/settings/browser-extension/tokens/{id}/rename` – body `{"label": "Desktop"}`,
+  changes only the label; the token value keeps working
 - Legacy: `POST /api/settings/browser-extension/generate-token` (adds a token labelled
   `Browser`), `POST /api/settings/browser-extension/revoke-token` (revokes all),
   `GET /api/settings/browser-extension/status` (same shape as `/tokens`)

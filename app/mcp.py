@@ -33,7 +33,7 @@ TOKEN_TOUCH_INTERVAL_SECONDS = 30.0
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_NAME = "start"
-SERVER_VERSION = "2.2.0"
+SERVER_VERSION = "2.3.0"
 
 #: Must match app.py. Both are part of the public config schema (version 2).
 QUICK_ACCESS_CATEGORY_ID = "quick_access"

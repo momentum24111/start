@@ -4972,6 +4972,11 @@ body.bookmark-drag-active--multi .sidebar-link.is-drop-target--multi {
   min-width: 0;
 }
 
+.agent-access-row > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .agent-access-code {
   flex: 1 1 auto;
   min-width: 0;

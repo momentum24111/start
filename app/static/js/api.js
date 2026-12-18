@@ -33,6 +33,12 @@ export const api = {
       headers,
       body: "{}"
     }),
+  renameBrowserExtensionToken: (id, label) =>
+    request(`/api/settings/browser-extension/tokens/${encodeURIComponent(id)}/rename`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ label })
+    }),
   getAgentAccess: () => request("/api/settings/agent-access"),
   createAgentAccessToken: (label) =>
     request("/api/settings/agent-access/tokens", {

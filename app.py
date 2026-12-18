@@ -1470,7 +1470,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Start", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="Start", version="2.3.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
@@ -1774,6 +1774,15 @@ def post_browser_extension_token(payload: BrowserExtensionTokenRequest) -> dict:
 @app.post("/api/settings/browser-extension/tokens/{token_id}/revoke")
 def post_revoke_browser_extension_token(token_id: str):
     result = browser_extension.revoke_api_token(token_id)
+    if not result.get("ok"):
+        return JSONResponse({"ok": False, "detail": "Token not found"}, status_code=404)
+    return result
+
+
+@app.post("/api/settings/browser-extension/tokens/{token_id}/rename")
+def post_rename_browser_extension_token(token_id: str, payload: BrowserExtensionTokenRequest):
+    """Rename a token; the token value itself stays valid."""
+    result = browser_extension.rename_api_token(token_id, payload.label)
     if not result.get("ok"):
         return JSONResponse({"ok": False, "detail": "Token not found"}, status_code=404)
     return result

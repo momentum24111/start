@@ -5156,7 +5156,6 @@ function refreshSettingsModalTexts(form) {
   form.querySelector("[data-settings-browser-extension-status-label]")?.replaceChildren(t("ui.browserExtensionStatus"));
   form.querySelector("[data-settings-browser-extension-name-label]")?.replaceChildren(t("ui.browserExtensionLabel"));
   form.querySelector("[data-settings-browser-extension-tokens-label]")?.replaceChildren(t("ui.browserExtensionTokens"));
-  form.querySelector("[data-settings-browser-extension-actions-label]")?.replaceChildren(t("ui.actions"));
   form.querySelector("[data-settings-browser-extension-docs-label]")?.replaceChildren(t("ui.browserExtensionDocs"));
   form.querySelector("[data-browser-extension-create] .btn__label")?.replaceChildren(t("ui.browserExtensionGenerateToken"));
   const browserExtensionLabelInput = form.querySelector("input[name='browserExtensionLabel']");
@@ -5223,12 +5222,17 @@ function renderBrowserExtensionStatus(form) {
     meta.append(name, details);
     const actions = document.createElement("div");
     actions.className = "settings-token-entry__actions";
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.className = "btn btn--ghost btn--compact";
+    rename.dataset.browserExtensionRenameId = token.id;
+    rename.innerHTML = `<span class="btn__label">${t("ui.browserExtensionRenameToken")}</span>`;
     const revoke = document.createElement("button");
     revoke.type = "button";
     revoke.className = "btn btn--ghost btn--compact";
     revoke.dataset.browserExtensionRevokeId = token.id;
     revoke.innerHTML = `<span class="btn__label">${t("ui.browserExtensionRevokeToken")}</span>`;
-    actions.append(revoke);
+    actions.append(rename, revoke);
     row.append(meta, actions);
     list.append(row);
   }
@@ -6445,17 +6449,14 @@ function openSettingsModal() {
     </div>
     <div class="form-row">
       <label data-settings-browser-extension-name-label>${t("ui.browserExtensionLabel")}</label>
-      <input name="browserExtensionLabel" type="text" maxlength="80" autocomplete="off" placeholder="${t("ui.browserExtensionLabelPlaceholder")}" />
+      <div class="agent-access-row">
+        <input name="browserExtensionLabel" type="text" maxlength="80" autocomplete="off" placeholder="${t("ui.browserExtensionLabelPlaceholder")}" />
+        <button type="button" class="btn btn--ghost btn--compact" data-browser-extension-create><span class="btn__label">${t("ui.browserExtensionGenerateToken")}</span></button>
+      </div>
     </div>
     <div class="form-row">
       <label data-settings-browser-extension-tokens-label>${t("ui.browserExtensionTokens")}</label>
       <div class="settings-token-list" data-browser-extension-token-list></div>
-    </div>
-    <div class="form-row">
-      <label data-settings-browser-extension-actions-label>${t("ui.actions")}</label>
-      <div class="settings-inline-actions">
-        <button type="button" class="btn btn--ghost" data-browser-extension-create><span class="btn__label">${t("ui.browserExtensionGenerateToken")}</span></button>
-      </div>
     </div>
     <div class="form-row">
       <label data-settings-browser-extension-docs-label>${t("ui.browserExtensionDocs")}</label>
@@ -6539,6 +6540,56 @@ function openSettingsModal() {
       renderBrowserExtensionStatus(form);
     }
   });
+  const renameBrowserExtensionToken = async (tokenId, button) => {
+    const extension = normalizeBrowserExtensionSettings(state.settings.browserExtension);
+    const entry = extension.tokens.find((token) => token.id === tokenId);
+    if (!entry) return;
+    const renameForm = document.createElement("form");
+    renameForm.innerHTML = `
+      <div class="form-row">
+        <label>${t("ui.browserExtensionLabel")}</label>
+        <input name="label" type="text" maxlength="80" autocomplete="off" required
+          value="${escapeHtml(entry.label || "")}" placeholder="${t("ui.browserExtensionLabelPlaceholder")}" />
+      </div>
+    `;
+    const input = renameForm.querySelector("input[name='label']");
+    const modalDone = showModal({
+      title: t("ui.browserExtensionRenameTitle"),
+      content: renameForm,
+      saveLabel: t("ui.save"),
+      cancelLabel: t("ui.cancel"),
+      onSave: async () => {
+        if (!renameForm.reportValidity()) return false;
+        const label = String(input?.value || "").trim();
+        if (!label) {
+          input?.focus();
+          return false;
+        }
+        if (button instanceof HTMLButtonElement) button.disabled = true;
+        try {
+          await api.renameBrowserExtensionToken(tokenId, label);
+        } catch {
+          if (button instanceof HTMLButtonElement) button.disabled = false;
+          await showModal({
+            title: t("ui.browserExtensionRenameTitle"),
+            content: Object.assign(document.createElement("p"), {
+              textContent: t("ui.browserExtensionRenameFailed")
+            }),
+            saveLabel: t("ui.close"),
+            showCancel: false,
+            onSave: async () => {}
+          });
+          return false;
+        }
+        await refreshBrowserExtensionTokens(form);
+        return undefined;
+      }
+    });
+    input?.focus();
+    input?.select();
+    await modalDone;
+    renderBrowserExtensionStatus(form);
+  };
   const revokeBrowserExtensionToken = async (tokenId, button) => {
     const extension = normalizeBrowserExtensionSettings(state.settings.browserExtension);
     const entry = extension.tokens.find((token) => token.id === tokenId);
@@ -6576,9 +6627,15 @@ function openSettingsModal() {
     }
   };
   form.querySelector("[data-browser-extension-token-list]")?.addEventListener("click", (event) => {
-    const button = event.target instanceof Element ? event.target.closest("[data-browser-extension-revoke-id]") : null;
-    if (!button) return;
-    void revokeBrowserExtensionToken(button.dataset.browserExtensionRevokeId, button);
+    const target = event.target instanceof Element ? event.target : null;
+    const renameButton = target?.closest("[data-browser-extension-rename-id]");
+    if (renameButton) {
+      void renameBrowserExtensionToken(renameButton.dataset.browserExtensionRenameId, renameButton);
+      return;
+    }
+    const revokeButton = target?.closest("[data-browser-extension-revoke-id]");
+    if (!revokeButton) return;
+    void revokeBrowserExtensionToken(revokeButton.dataset.browserExtensionRevokeId, revokeButton);
   });
   renderBrowserExtensionStatus(form);
   void refreshBrowserExtensionTokens(form);

@@ -846,6 +846,29 @@ def revoke_api_token(token_id: str | None = None) -> dict:
     }
 
 
+def rename_api_token(token_id: str, label: str) -> dict:
+    """Rename one token. The token itself stays valid."""
+    new_label = _clean_label(label)
+    with config_lock():
+        settings = _load_settings()
+        extension = normalize_browser_extension_settings(settings.get("browserExtension"))
+        target = next((record for record in extension["tokens"] if record["id"] == token_id), None)
+        if target is None:
+            return {"ok": False, "configured": bool(extension["tokens"]), "id": None, "label": None}
+        if target["label"] != new_label:
+            target["label"] = new_label
+            settings["browserExtension"] = extension
+            _save_settings(settings)
+    logger.info("Browser extension API token renamed (id=%s, label=%s)", token_id, new_label)
+    return {
+        "ok": True,
+        "configured": True,
+        "id": token_id,
+        "label": new_label,
+        "tokens": public_browser_extension_settings(extension)["tokens"],
+    }
+
+
 def get_token_status() -> dict:
     settings = _load_settings()
     return public_browser_extension_settings(settings)

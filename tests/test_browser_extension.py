@@ -471,6 +471,49 @@ def test_revoke_single_token_keeps_the_other(client):
     assert [token["label"] for token in listed["tokens"]] == ["Desktop"]
 
 
+def test_rename_token_keeps_it_valid(client):
+    test_client, _ = client
+    created = _create_token(test_client, "Desktop")
+    renamed = test_client.post(
+        f"/api/settings/browser-extension/tokens/{created['id']}/rename",
+        json={"label": "  Wohnzimmer   PC  "},
+    )
+    assert renamed.status_code == 200
+    body = renamed.json()
+    assert body["ok"] is True
+    assert body["label"] == "Wohnzimmer PC"
+    assert [token["label"] for token in body["tokens"]] == ["Wohnzimmer PC"]
+
+    # The token value itself must keep working after a rename.
+    assert (
+        test_client.get(
+            "/api/browser-extension/status", headers=_auth_headers(created["token"])
+        ).status_code
+        == 200
+    )
+    listed = test_client.get("/api/settings/browser-extension/tokens").json()
+    assert [token["label"] for token in listed["tokens"]] == ["Wohnzimmer PC"]
+    assert listed["tokens"][0]["tokenPrefix"] == created["tokenPrefix"]
+
+
+def test_rename_falls_back_to_default_label(client):
+    test_client, _ = client
+    created = _create_token(test_client, "Handy")
+    body = test_client.post(
+        f"/api/settings/browser-extension/tokens/{created['id']}/rename", json={"label": "   "}
+    ).json()
+    assert body["label"] == "Browser"
+
+
+def test_rename_unknown_token_returns_404(client):
+    test_client, _ = client
+    _create_token(test_client, "Desktop")
+    response = test_client.post(
+        "/api/settings/browser-extension/tokens/nope/rename", json={"label": "X"}
+    )
+    assert response.status_code == 404
+
+
 def test_revoke_unknown_token_returns_404(client):
     test_client, _ = client
     _create_token(test_client, "Desktop")
