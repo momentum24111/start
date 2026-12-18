@@ -818,6 +818,7 @@ body:not(.sidebar-mobile) .sidebar.sidebar--instant .sidebar-link__details {
   border: 0;
   background: var(--sidebar-backdrop-bg);
   cursor: pointer;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar-backdrop[hidden] {
@@ -3399,6 +3400,7 @@ textarea {
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
     border-right-color: var(--sidebar-divider, color-mix(in srgb, var(--text) 12%, transparent));
     overflow: hidden;
+    touch-action: pan-y;
   }
 
   body.sidebar-mobile .sidebar.is-open {
@@ -3407,6 +3409,16 @@ textarea {
 
   body.sidebar-mobile .sidebar.sidebar--instant {
     transition: none;
+  }
+
+  body.sidebar-mobile .sidebar.sidebar--dragging {
+    transition: none;
+    will-change: transform;
+  }
+
+  body.sidebar-swipe-active {
+    overscroll-behavior: none;
+    user-select: none;
   }
 
   body.sidebar-mobile .sidebar-header {

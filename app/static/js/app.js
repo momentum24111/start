@@ -162,6 +162,9 @@ const state = {
 const CATEGORY_METADATA_TOAST_ID = "category-metadata-reload";
 const CREATE_SECTION_OPTION_VALUE = "__create_section__";
 const SIDEBAR_MOBILE_BREAKPOINT = "(max-width: 900px)";
+const SIDEBAR_SWIPE_EDGE_PX = 32;
+const SIDEBAR_SWIPE_LOCK_PX = 10;
+const SIDEBAR_SWIPE_FLICK_VELOCITY = 0.4;
 const MOBILE_BOOKMARK_BREAKPOINT = "(max-width: 650px)";
 const NAV_LONG_PRESS_MS = 500;
 const NAV_LONG_PRESS_MOVE_THRESHOLD = 10;
@@ -174,6 +177,8 @@ let navLongPressTriggered = false;
 let sidebarOpenBeforeDrag = null;
 let sidebarTooltipEl = null;
 let sidebarTooltipAnchor = null;
+let sidebarSwipeState = null;
+let sidebarSwipeClickGuardUntil = 0;
 let quickAccessBarVisible = false;
 
 function categoryEffectiveCollapsed(category) {
@@ -3195,11 +3200,168 @@ function updateNavToggleLabels() {
   elements.navToggle.setAttribute("aria-label", label);
 }
 
+function findSidebarSwipeTouch(touchList, identifier) {
+  for (const touch of touchList) {
+    if (touch.identifier === identifier) return touch;
+  }
+  return null;
+}
+
+function isSidebarSwipeBlocked() {
+  if (isBookmarkDragSessionActive()) return true;
+  return Boolean(document.querySelector(".modal-overlay, #bookmark-menu-overlay.is-open"));
+}
+
+function resetSidebarSwipeVisuals() {
+  const sidebar = elements.sidebar;
+  if (sidebar instanceof HTMLElement) {
+    sidebar.classList.remove("sidebar--dragging");
+    sidebar.style.transform = "";
+  }
+  const backdrop = document.getElementById("sidebar-backdrop");
+  if (backdrop instanceof HTMLElement) {
+    backdrop.style.transition = "";
+    backdrop.style.opacity = "";
+  }
+  document.body.classList.remove("sidebar-swipe-active");
+}
+
+function cancelSidebarSwipe() {
+  if (!sidebarSwipeState) return;
+  sidebarSwipeState = null;
+  resetSidebarSwipeVisuals();
+  syncSidebarBackdrop();
+}
+
+function handleSidebarSwipeStart(event) {
+  if (!isSidebarMobileLayout()) return;
+  if (event.touches.length !== 1) {
+    cancelSidebarSwipe();
+    return;
+  }
+  if (sidebarSwipeState || isSidebarSwipeBlocked()) return;
+  const sidebar = elements.sidebar;
+  if (!(sidebar instanceof HTMLElement)) return;
+  const touch = event.touches[0];
+  const target = event.target instanceof Element ? event.target : null;
+  const sidebarOpen = state.sidebarOpen;
+  let direction;
+  if (sidebarOpen) {
+    const startedInSidebar = Boolean(target && sidebar.contains(target));
+    const startedOnBackdrop = Boolean(target?.closest("#sidebar-backdrop"));
+    if (!startedInSidebar && !startedOnBackdrop) return;
+    direction = "close";
+  } else {
+    if (touch.clientX > SIDEBAR_SWIPE_EDGE_PX) return;
+    if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+    direction = "open";
+  }
+  sidebarSwipeState = {
+    identifier: touch.identifier,
+    startX: touch.clientX,
+    startY: touch.clientY,
+    lastX: touch.clientX,
+    samples: [{ x: touch.clientX, t: event.timeStamp || performance.now() }],
+    direction,
+    startedOpen: sidebarOpen,
+    axis: null,
+    width: 0,
+    progress: sidebarOpen ? 1 : 0
+  };
+}
+
+function handleSidebarSwipeMove(event) {
+  const drag = sidebarSwipeState;
+  if (!drag) return;
+  const touch = findSidebarSwipeTouch(event.touches, drag.identifier);
+  if (!touch) return;
+  const sidebar = elements.sidebar;
+  if (!(sidebar instanceof HTMLElement)) {
+    cancelSidebarSwipe();
+    return;
+  }
+  const dx = touch.clientX - drag.startX;
+  const dy = touch.clientY - drag.startY;
+  if (!drag.axis) {
+    if (Math.abs(dx) < SIDEBAR_SWIPE_LOCK_PX && Math.abs(dy) < SIDEBAR_SWIPE_LOCK_PX) return;
+    const horizontal = Math.abs(dx) > Math.abs(dy);
+    const matchesDirection = drag.direction === "open" ? dx > 0 : dx < 0;
+    if (!horizontal || !matchesDirection) {
+      cancelSidebarSwipe();
+      return;
+    }
+    drag.axis = "x";
+    drag.width = sidebar.offsetWidth || Math.round(window.innerWidth * 0.9);
+    sidebar.classList.add("sidebar--dragging");
+    const backdrop = ensureSidebarBackdrop();
+    backdrop.hidden = false;
+    backdrop.style.transition = "none";
+    document.body.classList.add("sidebar-swipe-active");
+  }
+  if (event.cancelable) event.preventDefault();
+  const width = drag.width || 1;
+  // Beim Oeffnen liegt die rechte Kante des Menues direkt unter dem Finger,
+  // beim Schliessen bewegt sich das Menue 1:1 mit der Fingerbewegung.
+  const rawTranslate = drag.direction === "open" ? touch.clientX - width : dx;
+  const translate = Math.max(-width, Math.min(0, rawTranslate));
+  drag.progress = Math.max(0, Math.min(1, (translate + width) / width));
+  drag.lastX = touch.clientX;
+  const now = event.timeStamp || performance.now();
+  drag.samples.push({ x: touch.clientX, t: now });
+  while (drag.samples.length > 2 && now - drag.samples[0].t > 120) drag.samples.shift();
+  sidebar.style.transform = `translateX(${translate}px)`;
+  ensureSidebarBackdrop().style.opacity = String(drag.progress);
+}
+
+function handleSidebarSwipeEnd(event) {
+  const drag = sidebarSwipeState;
+  if (!drag) return;
+  if (event.type !== "touchcancel" && findSidebarSwipeTouch(event.touches, drag.identifier)) return;
+  if (drag.axis !== "x") {
+    sidebarSwipeState = null;
+    return;
+  }
+  const now = event.timeStamp || performance.now();
+  const changed = findSidebarSwipeTouch(event.changedTouches, drag.identifier);
+  const endX = changed ? changed.clientX : drag.lastX;
+  drag.samples.push({ x: endX, t: now });
+  while (drag.samples.length > 2 && now - drag.samples[0].t > 120) drag.samples.shift();
+  const first = drag.samples[0];
+  const elapsed = now - first.t;
+  const velocity = elapsed > 0 ? (endX - first.x) / elapsed : 0;
+  let shouldOpen;
+  if (event.type === "touchcancel") {
+    shouldOpen = drag.startedOpen;
+  } else if (Math.abs(velocity) >= SIDEBAR_SWIPE_FLICK_VELOCITY) {
+    shouldOpen = velocity > 0;
+  } else {
+    shouldOpen = drag.progress >= 0.5;
+  }
+  sidebarSwipeState = null;
+  resetSidebarSwipeVisuals();
+  setSidebarOpen(shouldOpen);
+  sidebarSwipeClickGuardUntil = performance.now() + 400;
+}
+
+function bindSidebarSwipeEvents() {
+  document.addEventListener("touchstart", handleSidebarSwipeStart, { passive: true });
+  document.addEventListener("touchmove", handleSidebarSwipeMove, { passive: false });
+  document.addEventListener("touchend", handleSidebarSwipeEnd, { passive: true });
+  document.addEventListener("touchcancel", handleSidebarSwipeEnd, { passive: true });
+  document.addEventListener("click", (event) => {
+    if (performance.now() < sidebarSwipeClickGuardUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
+}
+
 function bindSidebarEvents() {
   queryNavigationElements();
   ensureSidebarShell();
   if (document.documentElement.dataset.sidebarEventsBound === "true") return;
   document.documentElement.dataset.sidebarEventsBound = "true";
+  bindSidebarSwipeEvents();
   document.addEventListener("click", (event) => {
     if (event.target.closest("#nav-toggle-btn")) {
       event.preventDefault();
@@ -3280,6 +3442,7 @@ function releaseSidebarInstantTransition() {
 }
 
 function setSidebarOpen(open, { persist = false, instant = false } = {}) {
+  cancelSidebarSwipe();
   ensureSidebarShell();
   queryNavigationElements();
   const mobile = isSidebarMobileLayout();
@@ -3315,6 +3478,7 @@ function setSidebarOpen(open, { persist = false, instant = false } = {}) {
 function initSidebarResponsiveBehavior() {
   sidebarMobileQuery ??= window.matchMedia(SIDEBAR_MOBILE_BREAKPOINT);
   const applyLayout = () => {
+    cancelSidebarSwipe();
     ensureSidebarShell();
     elements.sidebar?.classList.add("sidebar--instant");
     document.body.classList.toggle("sidebar-mobile", isSidebarMobileLayout());

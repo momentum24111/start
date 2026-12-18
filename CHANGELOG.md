@@ -4,6 +4,15 @@ All notable changes to Start are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-18
+
+### Added
+
+- Mobile sidebar follows the finger: swiping from the left edge drags the menu in from
+  the left side by side with the touch, and swiping left closes it again. The backdrop
+  fades with the drag progress; releasing past the middle or flicking opens/closes.
+  Vertical scrolling inside the menu and the rest of the page is unaffected.
+
 ## [2.3.0] - 2026-12-18
 
 ### Added

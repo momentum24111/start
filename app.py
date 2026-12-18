@@ -1470,7 +1470,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Start", version="2.3.0", lifespan=lifespan)
+app = FastAPI(title="Start", version="2.4.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
